@@ -14,12 +14,15 @@
 //!   should significantly differ from a white image.
 //!
 
-use std::error::Error;
-use image::{GenericImageView, RgbaImage, DynamicImage};
-use walkdir::{WalkDir};
-use std::path::{Path, PathBuf};
-use std::fs;
 use clap::Parser;
+use image::RgbaImage;
+use std::error::Error;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use threadpool::ThreadPool;
+use walkdir::WalkDir;
+
 
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
@@ -37,17 +40,17 @@ struct Args {
     threshold: f64,
 }
 
-fn main() -> Result<(), Box<dyn Error>>{
+fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse() as Args;
+
+    let plain_output = args.output.clone();
 
     let input_dir = Path::new(&args.input);
     let output_dir = Path::new(&args.output);
     let threshold: f64 = args.threshold;
 
-
     // Create create output directory
     fs::create_dir_all(output_dir).unwrap();
-
 
     let mut image_paths: Vec<PathBuf> = Vec::new();
     for entry in WalkDir::new(input_dir) {
@@ -57,31 +60,51 @@ fn main() -> Result<(), Box<dyn Error>>{
         }
     }
 
+    // it is crucial to sort the vector; otherwise, the images 
+    // will be completely different from each other.
     image_paths.sort();
-    let mut previous_image: Option<DynamicImage> = None;
 
-    for path in image_paths {
-        print!("{:?} -> ", path);
-        let img = image::open(&path)?;
-        let img_dimensions = img.dimensions();
+    let image_paths = Arc::new(image_paths);
+    let threshold = Arc::new(threshold);
+    let output_dir = Arc::new(plain_output);
+    
+    let num_cores = match std::thread::available_parallelism() {
+        Ok(n) => n.get(),
+        Err(_) => {
+            eprintln!("Unable to determine the number of logical cores. Defaulting to 1.");
+            1
+        },
+    };
+  
 
-        let blank_image = RgbaImage::new(img_dimensions.0, img_dimensions.1);
+    // limiting the number of threads to avoid reaching the open file limit.
+    let pool = ThreadPool::new(num_cores);
 
-        let diff = if let Some(prev) = &previous_image {
-            mse(&prev.to_rgba8(), &img.to_rgba8())
-        } else {
-            mse(&blank_image, &img.to_rgba8())
-        };
+    // Create thread pairs in a sliding window fashion
+    for i in 0..image_paths.len() - 1 {
+        let image_paths = Arc::clone(&image_paths);
+        let lt = Arc::clone(&threshold);
+        let output_dir = Arc::clone(&output_dir);
+        pool.execute(move || {
+            let x = &image_paths[i];
+            let y = &image_paths[i + 1];
 
-        println!("{}", diff);
+            let x_img = image::open(x.clone()).unwrap();
+            let y_img = image::open(y.clone()).unwrap();
 
-        if diff > threshold {
-            let output_path = output_dir.join(path.file_name().unwrap());
-            fs::copy(path, output_path)?;
-        }
+            let diff = mse(&x_img.to_rgba8(), &y_img.to_rgba8());
 
-        previous_image = Some(img);
+            if diff > *lt {
+                let output_dir = Path::new(output_dir.as_ref());
+                let output_path = output_dir.join(y.file_name().unwrap());
+                fs::copy(x, output_path).unwrap();
+            }
+            println!("Pair: {:?} {:?}: {}", x, y, diff);
+        });
     }
+
+    pool.join();
+
     Ok(())
 }
 
@@ -100,8 +123,11 @@ fn main() -> Result<(), Box<dyn Error>>{
 /// - **Pixel Intensity Distance**: A large Euclidean distance between pixel intensities does not
 ///   necessarily imply a substantial difference in the image content. Variations in lighting,
 ///   color grading, or compression artifacts can affect MSE without major content changes.
-fn mse(img1: &RgbaImage, img2: &RgbaImage) -> f64 {
-    img1.pixels().zip(img2.pixels())
+fn mse(lhs: &RgbaImage, rhs: &RgbaImage) -> f64 {
+    let num_pixels = (rhs.width() * lhs.height()) as f64;
+
+    lhs.pixels()
+        .zip(rhs.pixels())
         .map(|(p1, p2)| {
             let r1 = p1[0] as f64;
             let g1 = p1[1] as f64;
@@ -114,5 +140,8 @@ fn mse(img1: &RgbaImage, img2: &RgbaImage) -> f64 {
             let b = b2 - b1;
             (r * r + g * g + b * b) / 3.0
         })
-        .sum::<f64>() / (img1.width() * img1.height()) as f64
+        .sum::<f64>()
+        / num_pixels
 }
+
+

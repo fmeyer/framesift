@@ -51,6 +51,27 @@ pub fn mse(lhs: &RgbImage, rhs: &RgbImage) -> f64 {
     sum as f64 / lhs.len() as f64
 }
 
+/// A pixel counts as changed when any channel differs by more than this many levels, which
+/// ignores compression noise.
+const CHANGE_TOLERANCE: u8 = 24;
+
+/// Share of pixels (0.0 to 1.0) that changed between two RGB images of equal size, a pixel
+/// counting as changed when any channel differs by more than [`CHANGE_TOLERANCE`]. Unlike
+/// MSE, a pale box and a black one covering the same area score the same.
+pub fn changed_area(lhs: &RgbImage, rhs: &RgbImage) -> f64 {
+    debug_assert_eq!(lhs.dimensions(), rhs.dimensions());
+    let pixels = lhs.pixels().len();
+    if pixels == 0 {
+        return 0.0;
+    }
+    let changed = lhs
+        .pixels()
+        .zip(rhs.pixels())
+        .filter(|(p, q)| (0..3).any(|c| p[c].abs_diff(q[c]) > CHANGE_TOLERANCE))
+        .count();
+    changed as f64 / pixels as f64
+}
+
 /// Side of the square window SSIM is computed over.
 const SSIM_WINDOW: u32 = 7;
 
@@ -236,5 +257,33 @@ mod tests {
             let grey = to_gray(&RgbImage::from_pixel(1, 1, Rgb(rgb)));
             assert_eq!(grey.get_pixel(0, 0)[0], expected, "{rgb:?}");
         }
+    }
+
+    #[test]
+    fn changed_area_counts_pixels_past_the_tolerance_whatever_the_contrast() {
+        let white = RgbImage::from_pixel(10, 10, Rgb([255, 255, 255]));
+        let mut pale = white.clone();
+        let mut black = white.clone();
+        for x in 0..5 {
+            for y in 0..10 {
+                pale.put_pixel(x, y, Rgb([180, 220, 250]));
+                black.put_pixel(x, y, Rgb([0, 0, 0]));
+            }
+        }
+        assert_eq!(changed_area(&white, &pale), 0.5);
+        assert_eq!(changed_area(&white, &black), 0.5);
+    }
+
+    #[test]
+    fn changes_within_the_tolerance_are_ignored() {
+        let a = RgbImage::from_pixel(4, 4, Rgb([100, 100, 100]));
+        let noisy = RgbImage::from_pixel(4, 4, Rgb([124, 76, 100]));
+        assert_eq!(changed_area(&a, &noisy), 0.0);
+        let changed = RgbImage::from_pixel(4, 4, Rgb([125, 100, 100]));
+        assert_eq!(changed_area(&a, &changed), 1.0);
+        assert_eq!(
+            changed_area(&RgbImage::new(0, 0), &RgbImage::new(0, 0)),
+            0.0
+        );
     }
 }

@@ -23,21 +23,32 @@ use image::RgbImage;
 ///   changes.
 pub fn mse(lhs: &RgbImage, rhs: &RgbImage) -> f64 {
     debug_assert_eq!(lhs.dimensions(), rhs.dimensions());
-    let num_pixels = f64::from(lhs.width()) * f64::from(lhs.height());
+    let (lhs, rhs) = (lhs.as_raw(), rhs.as_raw());
+    if lhs.is_empty() {
+        return 0.0;
+    }
 
-    let sum: f64 = lhs
-        .pixels()
-        .zip(rhs.pixels())
-        .map(|(p1, p2)| {
-            let r_diff = f64::from(p2[0]) - f64::from(p1[0]);
-            let g_diff = f64::from(p2[1]) - f64::from(p1[1]);
-            let b_diff = f64::from(p2[2]) - f64::from(p1[2]);
-
-            (r_diff * r_diff + g_diff * g_diff + b_diff * b_diff) / 3.0
+    // Averaging per pixel over 3 channels and then over pixels is the same as averaging over
+    // all channel values, so work on the raw bytes. Integer arithmetic is exact and lets the
+    // compiler vectorise the loop. Each chunk's sum fits in a u32: 255^2 * CHUNK < 2^32.
+    const CHUNK: usize = 32 * 1024;
+    let sum: u64 = lhs
+        .chunks(CHUNK)
+        .zip(rhs.chunks(CHUNK))
+        .map(|(a, b)| {
+            let chunk_sum: u32 = a
+                .iter()
+                .zip(b)
+                .map(|(&x, &y)| {
+                    let d = u32::from(x.abs_diff(y));
+                    d * d
+                })
+                .sum();
+            u64::from(chunk_sum)
         })
         .sum();
 
-    sum / num_pixels
+    sum as f64 / lhs.len() as f64
 }
 
 #[cfg(test)]
@@ -73,5 +84,36 @@ mod tests {
         b.put_pixel(0, 0, Rgb([255, 255, 255])); // 1 of 16 pixels changed
         assert_eq!(mse(&a, &b), 65025.0 / 16.0);
         assert_eq!(mse(&a, &b), mse(&b, &a));
+    }
+
+    #[test]
+    fn matches_the_per_pixel_definition_across_chunks() {
+        // 200x100 RGB is 60_000 bytes, spanning two chunks; use varied pixel values.
+        let a = RgbImage::from_fn(200, 100, |x, y| {
+            Rgb([(x * 7) as u8, (y * 13) as u8, (x ^ y) as u8])
+        });
+        let b = RgbImage::from_fn(200, 100, |x, y| {
+            Rgb([(y * 5) as u8, (x * 3) as u8, (x + y) as u8])
+        });
+
+        let expected = a
+            .pixels()
+            .zip(b.pixels())
+            .map(|(p, q)| {
+                (0..3)
+                    .map(|c| (f64::from(p[c]) - f64::from(q[c])).powi(2))
+                    .sum::<f64>()
+                    / 3.0
+            })
+            .sum::<f64>()
+            / 20_000.0;
+        assert!((mse(&a, &b) - expected).abs() < 1e-9);
+    }
+
+    #[test]
+    fn worst_case_full_chunks_do_not_overflow() {
+        let black = RgbImage::from_pixel(1000, 1000, Rgb([0, 0, 0]));
+        let white = RgbImage::from_pixel(1000, 1000, Rgb([255, 255, 255]));
+        assert_eq!(mse(&black, &white), 65025.0);
     }
 }

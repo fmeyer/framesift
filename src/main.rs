@@ -145,7 +145,7 @@ fn select_frames(
 fn describe(mse: Option<f64>) -> String {
     match mse {
         Some(value) => format!("MSE: {value:.2}"),
-        None => "dimensions changed".to_string(),
+        None => "first frame or dimensions changed".to_string(),
     }
 }
 

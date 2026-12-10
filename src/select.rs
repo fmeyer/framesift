@@ -7,11 +7,11 @@ use crate::metrics::mse;
 /// The outcome for one frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Decision {
-    /// The frame is unique. `mse` is `None` when there was nothing comparable to measure
-    /// against (the reference frame has different dimensions).
+    /// The frame is unique. `mse` is `None` when there was nothing to measure against:
+    /// the first frame, or a frame whose dimensions differ from the reference.
     Keep { mse: Option<f64> },
-    /// The frame is not unique. `mse` is `None` for the first frame.
-    Skip { mse: Option<f64> },
+    /// The frame is not unique.
+    Skip { mse: f64 },
 }
 
 impl Decision {
@@ -34,12 +34,12 @@ impl Selector {
         }
     }
 
-    /// Classifies `image`, the next frame of the sequence. A frame is kept when its MSE
-    /// against the previous frame is strictly greater than the threshold, or when its
-    /// dimensions differ from the previous frame's.
+    /// Classifies `image`, the next frame of the sequence. The first frame is always kept;
+    /// any later frame is kept when its MSE against the previous frame is strictly greater
+    /// than the threshold, or when its dimensions differ from the previous frame's.
     pub fn consider(&mut self, image: RgbImage) -> Decision {
         let decision = match &self.previous {
-            None => Decision::Skip { mse: None },
+            None => Decision::Keep { mse: None },
             Some(previous) if previous.dimensions() != image.dimensions() => {
                 Decision::Keep { mse: None }
             }
@@ -48,7 +48,7 @@ impl Selector {
                 if error > self.threshold {
                     Decision::Keep { mse: Some(error) }
                 } else {
-                    Decision::Skip { mse: Some(error) }
+                    Decision::Skip { mse: error }
                 }
             }
         };
@@ -80,14 +80,20 @@ mod tests {
             499.0,
             vec![shade(0), shade(0), shade(255), shade(255), shade(0)],
         );
-        assert_eq!(kept, [false, false, true, false, true]);
+        assert_eq!(kept, [true, false, true, false, true]);
     }
 
     #[test]
     fn threshold_is_strict() {
         // A difference of 30 on every channel gives an MSE of exactly 900.
-        assert_eq!(run(900.0, vec![shade(0), shade(30)]), [false, false]);
-        assert_eq!(run(899.9, vec![shade(0), shade(30)]), [false, true]);
+        assert_eq!(run(900.0, vec![shade(0), shade(30)]), [true, false]);
+        assert_eq!(run(899.9, vec![shade(0), shade(30)]), [true, true]);
+    }
+
+    #[test]
+    fn the_first_frame_is_always_kept() {
+        let mut selector = Selector::new(f64::INFINITY);
+        assert_eq!(selector.consider(shade(0)), Decision::Keep { mse: None });
     }
 
     #[test]

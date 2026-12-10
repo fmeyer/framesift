@@ -74,13 +74,10 @@ impl VideoFrames {
             .iter()
             .map_err(|e| ScreenshotterError::Ffmpeg(e.to_string()))?;
 
-        let stem = path
-            .file_stem()
-            .map_or_else(|| "frame".to_string(), |s| s.to_string_lossy().into_owned());
         Ok(Self {
             child,
             events,
-            stem,
+            stem: output_stem(path),
             fps,
             index: 0,
             errors: RecentErrors::default(),
@@ -194,6 +191,45 @@ fn file_url(path: &Path) -> Result<OsString> {
     Ok(url)
 }
 
+/// Extensions of files that are still being downloaded.
+const PARTIAL_EXTENSIONS: [&str; 4] = ["part", "ytdl", "tmp", "temp"];
+
+/// The video's name without its extensions, used to prefix frame names. Besides the
+/// container extension this drops partial-download suffixes and a yt-dlp format code, so
+/// `talk [id].f401.mp4.part` gives `talk [id]`.
+fn output_stem(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let mut stem = name.as_str();
+    while let Some((base, ext)) = split_extension(stem) {
+        if !PARTIAL_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()) {
+            break;
+        }
+        stem = base;
+    }
+    if let Some((base, _container)) = split_extension(stem) {
+        stem = base;
+    }
+    if let Some((base, ext)) = split_extension(stem) {
+        let is_format_code =
+            ext.len() > 1 && ext.starts_with('f') && ext[1..].bytes().all(|b| b.is_ascii_digit());
+        if is_format_code {
+            stem = base;
+        }
+    }
+    if stem.is_empty() {
+        "frame".to_string()
+    } else {
+        stem.to_string()
+    }
+}
+
+/// Splits `name.ext` into `("name", "ext")`. A leading dot (`.hidden`) is not an extension.
+fn split_extension(name: &str) -> Option<(&str, &str)> {
+    name.rsplit_once('.').filter(|(base, _)| !base.is_empty())
+}
+
 /// Output name for a frame taken `seconds` into the video, e.g. `talk_00h01m23s500.png`.
 /// Names sort in time order.
 fn frame_name(stem: &str, seconds: f64) -> PathBuf {
@@ -249,6 +285,22 @@ mod tests {
         let url = file_url(Path::new("talk:1.mkv")).unwrap();
         let expected = std::env::current_dir().unwrap().join("talk:1.mkv");
         assert_eq!(url, OsString::from(format!("file:{}", expected.display())));
+    }
+
+    #[test]
+    fn stems_drop_container_partial_and_format_suffixes() {
+        let stem = |name: &str| output_stem(Path::new(name));
+        assert_eq!(stem("talk.mp4"), "talk");
+        assert_eq!(stem("dir/talk.mkv"), "talk");
+        assert_eq!(
+            stem("talk [XJ351LOvpf0].f401.mp4.part"),
+            "talk [XJ351LOvpf0]"
+        );
+        assert_eq!(stem("talk.webm.PART"), "talk");
+        assert_eq!(stem("talk.final.mkv"), "talk.final");
+        assert_eq!(stem("talk"), "talk");
+        assert_eq!(stem(".hidden"), ".hidden");
+        assert_eq!(stem(".mp4"), ".mp4");
     }
 
     #[test]

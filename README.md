@@ -73,7 +73,8 @@ screenshotter -i frames -o slides -t 600
 
 ### Output
 - **Video input**: frames are written as `<video-name>_HHhMMmSSsmmm.png`, the position in the
-  video, e.g. `talk_00h12m30s000.png`. Names sort in time order.
+  video, e.g. `talk_00h12m30s000.png`. Names sort in time order. Partial-download suffixes
+  (`.part`, `.ytdl`) and yt-dlp format codes (`.f401`) are dropped from the video name.
 - **Directory input**: kept files are copied unchanged, at the same relative path as in the
   input directory (so `a/x.png` and `b/x.png` stay separate). If the output directory is
   inside the input directory, it is skipped when scanning.

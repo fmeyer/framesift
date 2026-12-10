@@ -30,7 +30,7 @@ struct Args {
     #[arg(short, long, default_value_t = 499.0)]
     threshold: f64,
 
-    /// Frames per second to sample from a video (ignored for directories)
+    /// Frames per second to sample from a video, up to 1000 (ignored for directories)
     #[arg(short, long, default_value_t = 1.0, value_parser = parse_fps)]
     fps: f64,
 
@@ -53,11 +53,15 @@ fn parse_workers(value: &str) -> std::result::Result<usize, String> {
     }
 }
 
-/// Parses `--fps`, which must be a finite, positive number.
+/// Highest `--fps`: output names have millisecond resolution, so faster sampling would give
+/// two frames the same name and one would overwrite the other.
+const MAX_FPS: f64 = 1000.0;
+
+/// Parses `--fps`, which must be positive and at most [`MAX_FPS`].
 fn parse_fps(value: &str) -> std::result::Result<f64, String> {
     match value.parse::<f64>() {
-        Ok(fps) if fps.is_finite() && fps > 0.0 => Ok(fps),
-        Ok(_) => Err("must be a positive number".to_string()),
+        Ok(fps) if fps > 0.0 && fps <= MAX_FPS => Ok(fps),
+        Ok(_) => Err(format!("must be greater than 0 and at most {MAX_FPS}")),
         Err(e) => Err(e.to_string()),
     }
 }
@@ -239,9 +243,10 @@ mod tests {
     }
 
     #[test]
-    fn fps_must_be_positive_and_finite() {
+    fn fps_must_be_positive_and_at_most_1000() {
         assert_eq!(parse_fps("2.5"), Ok(2.5));
-        for bad in ["0", "-1", "inf", "NaN", "abc"] {
+        assert_eq!(parse_fps("1000"), Ok(1000.0));
+        for bad in ["0", "-1", "1000.5", "inf", "NaN", "abc"] {
             assert!(parse_fps(bad).is_err(), "{bad} should be rejected");
         }
     }

@@ -52,7 +52,8 @@ screenshotter --input <video-or-directory> --output <directory> [options]
 - `--output, -o`: directory for the unique frames (created if missing; must differ from the
   input directory)
 - `--threshold, -t`: MSE threshold (default: 499.0)
-- `--fps, -f`: frames per second to sample from a video (default: 1; ignored for directories)
+- `--fps, -f`: frames per second to sample from a video, up to 1000 (default: 1; ignored for
+  directories)
 - `--workers, -w`: threads decoding PNG frames, at least 1 (default: CPU cores; ignored for
   videos, where FFmpeg manages its own threads)
 - `--progress, -p`: print each saved frame and a progress line every 10 frames

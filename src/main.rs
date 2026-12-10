@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use clap::Parser;
 use screenshotter::frames::{DirectoryFrames, Frame, FrameError};
@@ -69,13 +70,22 @@ struct Stats {
     failed: usize,
 }
 
-fn main() -> Result<()> {
+fn main() -> ExitCode {
     let args = Args::parse();
+    match run(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("Error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
 
+fn run(args: &Args) -> Result<()> {
     let stats = if args.input.is_dir() {
-        run_directory(&args)?
+        run_directory(args)?
     } else if args.input.is_file() {
-        run_video(&args)?
+        run_video(args)?
     } else {
         return Err(ScreenshotterError::InvalidInput(format!(
             "Input '{}' does not exist",

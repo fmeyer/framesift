@@ -76,7 +76,11 @@ fn output_equal_to_input_is_rejected() {
 
     let result = run(&[dir.path(), dir.path()]);
     assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("must differ"));
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        stderr.contains("Error: Invalid input: Output directory must differ"),
+        "{stderr}"
+    );
 }
 
 /// Writes a lossless clip: 3 s of black, then 3 s of white, at 10 fps.
@@ -145,5 +149,8 @@ fn a_file_that_is_not_a_video_fails_with_ffmpegs_error() {
     let result = run(&[&bogus, &dir.path().join("out")]);
     assert!(!result.status.success());
     let stderr = String::from_utf8_lossy(&result.stderr);
-    assert!(stderr.contains("ffmpeg failed"), "{stderr}");
+    assert!(
+        stderr.contains("Error: FFmpeg error: ffmpeg failed"),
+        "{stderr}"
+    );
 }

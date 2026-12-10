@@ -3,6 +3,7 @@
 //! FFmpeg is run as an external program (found on `PATH`, or next to the screenshotter
 //! binary) and streams raw RGB frames over a pipe, so no intermediate PNG files are written.
 
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -25,7 +26,7 @@ pub struct VideoFrames {
     stem: String,
     fps: f64,
     index: usize,
-    errors: Vec<String>,
+    errors: RecentErrors,
 }
 
 impl VideoFrames {
@@ -59,7 +60,7 @@ impl VideoFrames {
             stem,
             fps,
             index: 0,
-            errors: Vec::new(),
+            errors: RecentErrors::default(),
         })
     }
 
@@ -69,13 +70,9 @@ impl VideoFrames {
         if status.success() {
             return Ok(());
         }
-        let detail = if self.errors.is_empty() {
-            String::new()
-        } else {
-            format!(": {}", self.errors.join("; "))
-        };
         Err(ScreenshotterError::Ffmpeg(format!(
-            "ffmpeg failed ({status}){detail}"
+            "ffmpeg failed ({status}){}",
+            self.errors.summary()
         )))
     }
 
@@ -125,6 +122,38 @@ impl Drop for VideoFrames {
     }
 }
 
+/// The last few error lines FFmpeg logged. A damaged file can produce thousands; the last
+/// ones usually explain why FFmpeg gave up.
+#[derive(Default)]
+struct RecentErrors {
+    lines: VecDeque<String>,
+    dropped: usize,
+}
+
+impl RecentErrors {
+    const KEPT: usize = 5;
+
+    fn push(&mut self, line: String) {
+        if self.lines.len() == Self::KEPT {
+            self.lines.pop_front();
+            self.dropped += 1;
+        }
+        self.lines.push_back(line);
+    }
+
+    /// `": line; line"`, noting how many earlier lines were dropped, or `""` if none.
+    fn summary(&self) -> String {
+        if self.lines.is_empty() {
+            return String::new();
+        }
+        let lines = Vec::from_iter(self.lines.iter().map(String::as_str)).join("; ");
+        match self.dropped {
+            0 => format!(": {lines}"),
+            n => format!(": ({n} earlier error lines omitted) {lines}"),
+        }
+    }
+}
+
 /// Spells `path` as an FFmpeg `file:` URL. Given a bare name, FFmpeg treats anything before
 /// a colon as a protocol, so `talk:1.mkv` would fail with "Protocol not found".
 fn file_url(path: &Path) -> Result<OsString> {
@@ -148,6 +177,22 @@ fn frame_name(stem: &str, seconds: f64) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_last_error_lines_are_kept() {
+        let mut errors = RecentErrors::default();
+        assert_eq!(errors.summary(), "");
+        errors.push("a".into());
+        errors.push("b".into());
+        assert_eq!(errors.summary(), ": a; b");
+        for i in 0..10 {
+            errors.push(i.to_string());
+        }
+        assert_eq!(
+            errors.summary(),
+            ": (7 earlier error lines omitted) 5; 6; 7; 8; 9"
+        );
+    }
 
     #[test]
     fn paths_are_passed_as_absolute_file_urls() {

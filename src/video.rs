@@ -103,12 +103,14 @@ impl VideoFrames {
     }
 
     fn frame_from(&mut self, raw: OutputVideoFrame) -> std::result::Result<Frame, FrameError> {
-        let name = frame_name(&self.stem, self.index as f64 / self.fps);
+        let time = self.index as f64 / self.fps;
+        let name = frame_name(&self.stem, time);
         self.index += 1;
         match RgbImage::from_raw(raw.width, raw.height, raw.data) {
             Some(image) => Ok(Frame {
                 name,
                 origin: None,
+                time: Some(time),
                 image,
             }),
             None => Err(FrameError {

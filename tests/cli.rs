@@ -75,6 +75,60 @@ fn nested_output_is_recognised_through_relative_and_dot_dot_paths() {
     );
 }
 
+/// A white slide with a blue box and `dots` red dots along a line: one animation step.
+fn write_animation_step(path: &Path, dots: u32) {
+    let mut img = RgbImage::from_pixel(320, 180, Rgb([255, 255, 255]));
+    for y in 50..130 {
+        for x in 20..100 {
+            img.put_pixel(x, y, Rgb([170, 200, 240]));
+        }
+    }
+    for d in 0..dots {
+        for y in 85..95 {
+            for x in (115 + d * 20)..(125 + d * 20) {
+                img.put_pixel(x, y, Rgb([240, 70, 50]));
+            }
+        }
+    }
+    img.save(path).unwrap();
+}
+
+#[test]
+fn gif_folds_an_animated_slide_and_keeps_a_lone_frame_as_png() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in");
+    fs::create_dir(&input).unwrap();
+    for dots in 1..=3 {
+        write_animation_step(&input.join(format!("f_{dots}.png")), dots);
+    }
+    write_frame(&input.join("f_4.png"), 0); // a cut to a different (black) frame
+    let output = dir.path().join("out");
+
+    let result = Command::new(env!("CARGO_BIN_EXE_screenshotter"))
+        .arg("-i")
+        .arg(&input)
+        .arg("-o")
+        .arg(&output)
+        .arg("--gif")
+        // Each step adds one small dot (MSE about 44), so lower the threshold to keep them all.
+        .arg("--threshold=30")
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let files: Vec<_> = fs::read_dir(&output)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    assert_eq!(files, ["f_1.gif", "f_4.png"]);
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        stdout.contains("1 GIF(s) holding 3 frames, 1 single image(s)"),
+        "{stdout}"
+    );
+}
+
 #[test]
 fn files_with_the_same_name_in_different_folders_do_not_collide() {
     let dir = tempfile::tempdir().unwrap();

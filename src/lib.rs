@@ -3,6 +3,7 @@
 
 pub mod classify;
 pub mod error;
+pub mod fold;
 pub mod frames;
 pub mod metrics;
 pub mod scan;

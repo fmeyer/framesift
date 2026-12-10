@@ -16,7 +16,27 @@ pub struct Frame {
     /// File the frame was decoded from, copied verbatim when the frame is kept.
     /// `None` when the frame only exists in memory and must be encoded.
     pub origin: Option<PathBuf>,
+    /// Position in the video, in seconds; `None` for frames read from files.
+    pub time: Option<f64>,
     pub image: RgbImage,
+}
+
+impl Frame {
+    /// Writes the frame under `output_dir` at its name, creating folders as needed.
+    /// Frames read from files are copied verbatim; others are encoded as PNG.
+    pub fn save(&self, output_dir: &Path) -> Result<()> {
+        let destination = output_dir.join(&self.name);
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        match &self.origin {
+            Some(origin) => {
+                std::fs::copy(origin, &destination)?;
+            }
+            None => self.image.save(&destination)?,
+        }
+        Ok(())
+    }
 }
 
 /// A frame that could not be decoded. Processing continues with the next frame.
@@ -90,6 +110,7 @@ fn decode(root: &Path, path: &Path) -> std::result::Result<Frame, FrameError> {
         Ok(image) => Ok(Frame {
             name,
             origin: Some(path.to_path_buf()),
+            time: None,
             image,
         }),
         Err(error) => Err(FrameError { name, error }),

@@ -4,12 +4,12 @@
 //! at `--fps`, or a directory of PNG frames processed in path order. Frames are compared
 //! as-is: no resizing or colour conversion beyond RGB.
 
-use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
 use screenshotter::classify;
+use screenshotter::fold::{FoldStats, Folder};
 use screenshotter::frames::{DirectoryFrames, Frame, FrameError};
 use screenshotter::scan::{collect_png_files, resolve_path};
 use screenshotter::select::{Decision, Selector};
@@ -45,6 +45,11 @@ struct Args {
     #[arg(long)]
     only_diagrams: bool,
 
+    /// Fold the kept frames of a slide that animates step by step into one looping GIF;
+    /// frames that start nothing are saved as single images
+    #[arg(long)]
+    gif: bool,
+
     /// Show progress information
     #[arg(short, long)]
     progress: bool,
@@ -79,6 +84,8 @@ struct Stats {
     kept: usize,
     failed: usize,
     not_diagrams: usize,
+    /// Set when `--gif` folded the kept frames.
+    folded: Option<FoldStats>,
 }
 
 fn main() -> ExitCode {
@@ -116,11 +123,22 @@ fn run(args: &Args) -> Result<()> {
             stats.failed
         );
     }
-    println!(
-        "Processing complete! Saved {} unique frames to '{}'",
-        stats.kept,
-        args.output.display()
-    );
+    match stats.folded {
+        Some(folded) => println!(
+            "Processing complete! Kept {} unique frames in '{}': {} GIF(s) holding {} frames, \
+             {} single image(s)",
+            stats.kept,
+            args.output.display(),
+            folded.gifs,
+            folded.frames_in_gifs,
+            folded.pngs
+        ),
+        None => println!(
+            "Processing complete! Saved {} unique frames to '{}'",
+            stats.kept,
+            args.output.display()
+        ),
+    }
     Ok(())
 }
 
@@ -191,6 +209,7 @@ fn select_frames(
 ) -> Result<Stats> {
     let mut selector = Selector::new(args.threshold);
     let mut stats = Stats::default();
+    let mut folder = args.gif.then(|| Folder::new(&args.output));
 
     for frame in frames {
         stats.processed += 1;
@@ -204,10 +223,13 @@ fn select_frames(
             }
             Ok(frame) => {
                 if let Decision::Keep { mse } = selector.consider(&frame.image) {
-                    save(&frame, args)?;
                     stats.kept += 1;
                     if args.progress {
-                        println!("Saved: {} ({})", frame.name.display(), describe(mse));
+                        println!("Kept: {} ({})", frame.name.display(), describe(mse));
+                    }
+                    match folder.as_mut() {
+                        Some(folder) => folder.keep(frame)?,
+                        None => frame.save(&args.output)?,
                     }
                 }
             }
@@ -225,21 +247,10 @@ fn select_frames(
             }
         }
     }
+    if let Some(folder) = folder {
+        stats.folded = Some(folder.finish()?);
+    }
     Ok(stats)
-}
-
-fn save(frame: &Frame, args: &Args) -> Result<()> {
-    let destination = args.output.join(&frame.name);
-    if let Some(parent) = destination.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    match &frame.origin {
-        Some(origin) => {
-            fs::copy(origin, &destination)?;
-        }
-        None => frame.image.save(&destination)?,
-    }
-    Ok(())
 }
 
 /// Formats seconds as `H:MM:SS`.

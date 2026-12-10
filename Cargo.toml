@@ -5,7 +5,7 @@ edition = "2021"
 authors = ["Fernando Meyer <fm@pobox.com>"]
 
 [dependencies]
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["gif", "png"] }
 walkdir = "2.4.0"
 clap = { version = "4.4.13", features = ["derive"] }
 ffmpeg-sidecar = { version = "2.7.1", default-features = false }

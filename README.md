@@ -57,6 +57,7 @@ screenshotter --input <video-or-directory> --output <directory> [options]
 - `--workers, -w`: threads decoding PNG frames, at least 1 (default: CPU cores; ignored for
   videos, where FFmpeg manages its own threads)
 - `--only-diagrams`: keep only frames that look drawn rather than filmed (see below)
+- `--gif`: fold the kept frames of a slide that animates step by step into one GIF (see below)
 - `--progress, -p`: print each saved frame and a progress line every 10 frames
 
 ### Examples
@@ -104,6 +105,24 @@ as drawn too; very dense diagrams, mostly filled with tables or text, may be mis
 
 ```bash
 screenshotter -i talk.mp4 -o diagrams --only-diagrams
+```
+
+## Animated Slides as GIFs
+
+A slide that builds up step by step (boxes appearing, packets moving along a line) produces a
+run of kept frames. With `--gif`, such a run is written as one looping GIF named after its
+first frame (e.g. `talk_00h27m50s000.gif`) instead of one PNG per step. A kept frame that
+starts nothing is saved as a single image as usual.
+
+A kept frame joins the current GIF when at least 30% of the previous kept frame's drawn
+content (pixels away from the background colour) is unchanged in it, and, for video, it comes
+at most 10 s later. Animation steps keep their title, boxes and lines in place; a cut to
+another slide does not. GIFs are scaled to at most 1280 px wide, show each step for 1 s and
+hold the last for 3 s. On an hour-long talk with `--only-diagrams`, this folded 346 kept frames
+into 52 GIFs (177 frames) and 169 single images.
+
+```bash
+screenshotter -i talk.mp4 -o slides --only-diagrams --gif
 ```
 
 ## Threshold Calibration

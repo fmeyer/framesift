@@ -68,8 +68,18 @@ fn main() -> Result<()> {
     }
     fs::create_dir_all(&args.output)?;
 
+    // Compare canonical forms so that `-i frames -o frames/../frames/unique` is still
+    // recognised as nested.
+    let input_dir = args.input.canonicalize()?;
+    let output_dir = args.output.canonicalize()?;
+    if input_dir == output_dir {
+        return Err(ScreenshotterError::InvalidInput(
+            "Output directory must differ from the input directory".to_string(),
+        ));
+    }
+
     println!("Scanning for PNG files in '{}'...", args.input.display());
-    let paths = collect_png_files(&args.input)?;
+    let paths = collect_png_files(&input_dir, Some(&output_dir))?;
     if paths.is_empty() {
         return Err(ScreenshotterError::InvalidInput(
             "No PNG files found in input directory".to_string(),
@@ -84,7 +94,7 @@ fn main() -> Result<()> {
     println!("Decoding with {workers} worker threads");
     println!("Using MSE threshold: {}", args.threshold);
 
-    let frames = DirectoryFrames::new(&args.input, paths, workers);
+    let frames = DirectoryFrames::new(&input_dir, paths, workers);
     let stats = select_frames(frames, total, &args)?;
 
     if stats.failed > 0 {
@@ -102,7 +112,8 @@ fn main() -> Result<()> {
 }
 
 /// Runs every frame through the selector in order and copies the unique ones to the
-/// output directory. Unreadable frames are reported and skipped.
+/// output directory, at the same path relative to it as in the input directory.
+/// Unreadable frames are reported and skipped.
 fn select_frames(
     frames: impl Iterator<Item = std::result::Result<Frame, FrameError>>,
     total: usize,
@@ -120,8 +131,11 @@ fn select_frames(
             }
             Ok(frame) => {
                 if let Decision::Keep { mse } = selector.consider(frame.image) {
-                    let file_name = frame.name.file_name().unwrap_or(frame.name.as_os_str());
-                    fs::copy(&frame.origin, args.output.join(file_name))?;
+                    let destination = args.output.join(&frame.name);
+                    if let Some(parent) = destination.parent() {
+                        fs::create_dir_all(parent)?;
+                    }
+                    fs::copy(&frame.origin, &destination)?;
                     stats.kept += 1;
                     if args.progress {
                         println!("Copied: {} ({})", frame.name.display(), describe(mse));

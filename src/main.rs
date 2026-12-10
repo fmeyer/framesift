@@ -12,7 +12,7 @@ use screenshotter::classify;
 use screenshotter::fold::{FoldStats, Folder};
 use screenshotter::frames::{DirectoryFrames, Frame, FrameError};
 use screenshotter::scan::{collect_png_files, resolve_path};
-use screenshotter::select::{Decision, Selector};
+use screenshotter::select::{Decision, Metric, Selector};
 use screenshotter::video::VideoFrames;
 use screenshotter::{Result, ScreenshotterError};
 
@@ -27,9 +27,16 @@ struct Args {
     #[arg(short, long)]
     output: PathBuf,
 
-    /// MSE threshold for determining uniqueness
-    #[arg(short, long, default_value_t = 499.0)]
-    threshold: f64,
+    /// How frames are compared: `combined` (changed area or SSIM, robust to contrast and
+    /// noise) or `mse` (mean squared error, the original metric)
+    #[arg(short, long, value_enum, default_value_t = MetricArg::Combined)]
+    metric: MetricArg,
+
+    /// How different a frame must be from the last kept one to be kept. For `combined`,
+    /// 1.0 is the calibrated default and higher keeps fewer frames; for `mse` it is the MSE
+    /// (default 499)
+    #[arg(short, long, allow_negative_numbers = true)]
+    threshold: Option<f64>,
 
     /// Frames per second to sample from a video, up to 1000 (ignored for directories)
     #[arg(short, long, default_value_t = 1.0, value_parser = parse_fps)]
@@ -53,6 +60,34 @@ struct Args {
     /// Show progress information
     #[arg(short, long)]
     progress: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum MetricArg {
+    Combined,
+    Mse,
+}
+
+impl Args {
+    fn metric(&self) -> Metric {
+        match self.metric {
+            MetricArg::Combined => Metric::Combined,
+            MetricArg::Mse => Metric::Mse,
+        }
+    }
+
+    fn threshold(&self) -> f64 {
+        self.threshold
+            .unwrap_or_else(|| self.metric().default_threshold())
+    }
+
+    fn describe_metric(&self) -> String {
+        let name = match self.metric {
+            MetricArg::Combined => "combined (changed area or SSIM)",
+            MetricArg::Mse => "MSE",
+        };
+        format!("Using {name} metric, threshold {}", self.threshold())
+    }
 }
 
 /// Parses `--workers`, rejecting zero: with no workers nothing would ever be processed.
@@ -167,7 +202,7 @@ fn run_directory(args: &Args) -> Result<Stats> {
         std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
     });
     println!("Decoding with {workers} worker threads");
-    println!("Using MSE threshold: {}", args.threshold);
+    println!("{}", args.describe_metric());
 
     let frames = DirectoryFrames::new(&input_dir, paths, workers);
     select_frames(frames, Some(total), args)
@@ -179,7 +214,7 @@ fn run_video(args: &Args) -> Result<Stats> {
         args.input.display(),
         args.fps
     );
-    println!("Using MSE threshold: {}", args.threshold);
+    println!("{}", args.describe_metric());
 
     // The output directory is only created when a frame is saved, so an unreadable
     // video does not leave an empty directory behind.
@@ -207,7 +242,7 @@ fn select_frames(
     total: Option<usize>,
     args: &Args,
 ) -> Result<Stats> {
-    let mut selector = Selector::new(args.threshold);
+    let mut selector = Selector::new(args.metric(), args.threshold());
     let mut stats = Stats::default();
     let mut folder = args.gif.then(|| Folder::new(&args.output));
 
@@ -222,10 +257,10 @@ fn select_frames(
                 stats.not_diagrams += 1;
             }
             Ok(frame) => {
-                if let Decision::Keep { mse } = selector.consider(&frame.image) {
+                if let Decision::Keep { score } = selector.consider(&frame.image) {
                     stats.kept += 1;
                     if args.progress {
-                        println!("Kept: {} ({})", frame.name.display(), describe(mse));
+                        println!("Kept: {} ({})", frame.name.display(), describe(score));
                     }
                     match folder.as_mut() {
                         Some(folder) => folder.keep(frame)?,
@@ -259,9 +294,9 @@ fn clock(seconds: f64) -> String {
     format!("{}:{:02}:{:02}", total / 3600, total / 60 % 60, total % 60)
 }
 
-fn describe(mse: Option<f64>) -> String {
-    match mse {
-        Some(value) => format!("MSE: {value:.2}"),
+fn describe(score: Option<f64>) -> String {
+    match score {
+        Some(value) => format!("score: {value:.2}"),
         None => "first frame or dimensions changed".to_string(),
     }
 }
@@ -298,5 +333,19 @@ mod tests {
         for bad in ["0", "-1", "1000.5", "inf", "NaN", "abc"] {
             assert!(parse_fps(bad).is_err(), "{bad} should be rejected");
         }
+    }
+
+    #[test]
+    fn the_threshold_default_depends_on_the_metric() {
+        let parse = |extra: &[&str]| {
+            let mut argv = vec!["screenshotter", "-i", "in", "-o", "out"];
+            argv.extend_from_slice(extra);
+            Args::try_parse_from(argv).unwrap()
+        };
+        assert_eq!(parse(&[]).metric(), Metric::Combined);
+        assert_eq!(parse(&[]).threshold(), 1.0);
+        assert_eq!(parse(&["--metric", "mse"]).threshold(), 499.0);
+        assert_eq!(parse(&["--metric", "mse", "-t", "30"]).threshold(), 30.0);
+        assert_eq!(parse(&["-t", "-1"]).threshold(), -1.0);
     }
 }

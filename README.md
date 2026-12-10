@@ -7,20 +7,32 @@ slide, scene or screen state, instead of thousands of near-identical frames.
 
 Screenshotter reads a video file directly (decoded by FFmpeg), or a directory of PNG frames
 you extracted yourself. It walks the frames in order and keeps each frame that differs enough
-from the last frame it kept, measured by Mean Squared Error (MSE).
+from the last frame it kept, measured by a combination of changed area and structural
+similarity (SSIM) that is robust to contrast and noise. The original Mean Squared Error (MSE)
+metric remains available.
 
 ## Algorithm
 
 1. **Frame source**: a video is sampled at `--fps` frames per second (default 1); a directory
    is scanned recursively for `.png` files, processed in path order.
-2. **MSE**: each frame is compared with the last kept frame:
+2. **Comparison**: each frame is compared with the last kept frame, on 480-pixel-wide
+   thumbnails, by two measures:
+   - *changed area*: the share of pixels where any channel changed by more than 24 levels;
+   - *SSIM*: structural similarity of the grey-scale thumbnails (7×7 windows, as
+     scikit-image's `structural_similarity`).
+
+   The score is whichever is further past its calibrated limit:
+   ```
+   score = max(changed area / 0.067, (1 − SSIM) / 0.1128)
+   ```
+   With `--metric mse` the score is instead the Mean Squared Error over the full frame,
+   from 0 (identical) to 65025 (black versus white):
    ```
    MSE = Σ[(R₂-R₁)² + (G₂-G₁)² + (B₂-B₁)²] / (3 × width × height)
    ```
-   It ranges from 0 (identical) to 65025 (black versus white).
-3. **Selection**: the first frame is always kept. A later frame is kept when its MSE is
-   strictly greater than `--threshold`, or when its dimensions differ from the last kept
-   frame's. A kept frame becomes the new reference.
+3. **Selection**: the first frame is always kept. A later frame is kept when its score is
+   strictly greater than `--threshold` (default 1.0; 499 with `--metric mse`), or when its
+   dimensions differ from the last kept frame's. A kept frame becomes the new reference.
 
 Comparing against the last *kept* frame, rather than the previous frame, means gradual change
 (a slow pan, a long fade, a scrolling page) accumulates until it crosses the threshold instead
@@ -51,7 +63,9 @@ screenshotter --input <video-or-directory> --output <directory> [options]
 - `--input, -i`: a video file, or a directory of PNG frames
 - `--output, -o`: directory for the unique frames (created if missing; must differ from the
   input directory)
-- `--threshold, -t`: MSE threshold (default: 499.0)
+- `--metric, -m`: `combined` (default) or `mse` (see [Choosing the Metric](#choosing-the-metric))
+- `--threshold, -t`: how different a frame must be to be kept (default: 1.0 for `combined`,
+  where higher keeps fewer frames; 499 for `mse`)
 - `--fps, -f`: frames per second to sample from a video, up to 1000 (default: 1; ignored for
   directories)
 - `--workers, -w`: threads decoding PNG frames, at least 1 (default: CPU cores; ignored for
@@ -70,7 +84,7 @@ screenshotter -i talk.mp4 -o slides -f 2 -p
 
 # From frames you extracted yourself
 ffmpeg -i talk.mp4 -vf "fps=1" frames/frame_%04d.png
-screenshotter -i frames -o slides -t 600
+screenshotter -i frames -o slides -t 1.5
 ```
 
 ### Output
@@ -83,10 +97,10 @@ screenshotter -i frames -o slides -t 600
 
 With `--progress`:
 ```
-Decoding 'talk.mp4' with FFmpeg at 1 fps
-Using MSE threshold: 499
-Saved: talk_00h00m00s000.png (first frame or dimensions changed)
-Saved: talk_00h00m30s000.png (MSE: 18147.61)
+Decoding 'talk.mkv' with FFmpeg at 1 fps
+Using combined (changed area or SSIM) metric, threshold 1
+Kept: talk_00h00m00s000.png (first frame or dimensions changed)
+Kept: talk_00h00m03s000.png (score: 14.93)
 Processing complete! Saved 2 unique frames to 'slides'
 ```
 
@@ -118,20 +132,41 @@ A kept frame joins the current GIF when at least 30% of the previous kept frame'
 content (pixels away from the background colour) is unchanged in it, and, for video, it comes
 at most 10 s later. Animation steps keep their title, boxes and lines in place; a cut to
 another slide does not. GIFs are scaled to at most 1280 px wide, show each step for 1 s and
-hold the last for 3 s. On an hour-long talk with `--only-diagrams`, this folded 346 kept frames
-into 52 GIFs (177 frames) and 169 single images.
+hold the last for 3 s. On an hour-long talk with `--only-diagrams`, this folded 279 kept frames
+into 41 GIFs (99 frames) and 180 single images.
 
 ```bash
 screenshotter -i talk.mp4 -o slides --only-diagrams --gif
 ```
 
-## Threshold Calibration
+## Choosing the Metric
 
-MSE values correlate with the magnitude of visual change:
+MSE weights a change by the square of its contrast, so a line of black text counts far more
+than a pale box covering a fifth of the slide, and vivid moving elements or camera noise
+cross the threshold easily. Four metrics were compared on an hour-long talk (1,599 diagram
+frames sampled at 1 fps), each calibrated to keep the same number of frames, against 37
+build steps judged by eye to be real changes that at least one metric missed:
 
-- **100-300**: high sensitivity, captures subtle lighting changes
-- **400-600**: balanced sensitivity for general content
-- **700+**: low sensitivity, major scene changes only
+| Metric | Real steps caught | Frames spent on moving dots |
+|---|---|---|
+| **combined** (changed area or SSIM) | **37 / 37** | **4** |
+| MSE | 37 / 37 | 24 |
+| perceptual hash (pHash) | 32 / 37 | 10 |
+| SSIM alone | 30 / 37 | 7 |
+| changed area alone | 27 / 37 | 4 |
+
+Changed area misses thin strokes (few pixels change), SSIM misses pale fills (little
+change in grey), pHash misses build steps that keep the layout, and MSE spends its budget on
+high-contrast motion. The combination covers both of the first two blind spots. On the same
+talk with `--only-diagrams`, it kept 279 frames where MSE kept 346, with 4 frames of marching
+dots instead of 38. No metric copes with camera footage; use `--only-diagrams` for that.
+
+### Threshold
+
+- **combined**: `1.0` is the calibrated default; `0.5` also keeps subtler changes, `2.0`
+  keeps only large ones.
+- **mse**: `100-300` captures subtle changes, `400-600` is balanced, `700+` keeps only major
+  scene changes.
 
 ## Error Handling
 
@@ -142,9 +177,8 @@ MSE values correlate with the magnitude of visual change:
 
 ## Limitations
 
-- **Perceptual accuracy**: MSE does not always match human perception; widespread small
-  changes (noise, compression artefacts, colour grading) can score higher than a small but
-  meaningful one.
+- **Perceptual accuracy**: no pixel metric fully matches human judgement. Camera footage,
+  with constant motion and noise, keeps many frames under any metric.
 - **Transitions**: fades and dissolves may produce extra frames partway through.
 - **Directory input**: PNG only, processed in path order, so frame numbers must be
   zero-padded (`frame_0009.png` before `frame_0010.png`). Alpha is ignored.

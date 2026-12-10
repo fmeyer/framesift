@@ -110,8 +110,9 @@ fn gif_folds_an_animated_slide_and_keeps_a_lone_frame_as_png() {
         .arg("-o")
         .arg(&output)
         .arg("--gif")
-        // Each step adds one small dot (MSE about 44), so lower the threshold to keep them all.
-        .arg("--threshold=30")
+        // Each step adds one small dot (MSE about 44): use MSE with a low threshold so every
+        // step is kept and the test exercises folding, not frame selection.
+        .args(["--metric", "mse", "--threshold=30"])
         .output()
         .unwrap();
     assert!(result.status.success(), "{result:?}");

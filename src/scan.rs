@@ -6,8 +6,8 @@ use walkdir::WalkDir;
 
 use crate::error::Result;
 
-/// Recursively collects every `.png` file (case-insensitive) under `input_dir`,
-/// sorted by path so that zero-padded frame numbers come out in order.
+/// Recursively collects every `.png` file (case-insensitive) under `input_dir`, including
+/// symlinks to files, sorted by path so that zero-padded frame numbers come out in order.
 ///
 /// The directory `exclude` and everything below it are skipped, so an output directory
 /// nested inside the input does not feed earlier results back in. It is compared by path,
@@ -20,7 +20,8 @@ pub fn collect_png_files(input_dir: &Path, exclude: Option<&Path>) -> Result<Vec
         .filter_entry(|entry| Some(entry.path()) != exclude);
     for entry in entries {
         let entry = entry?;
-        if is_png(entry.path()) {
+        // `is_file` follows symlinks: a link to a PNG counts, a folder named `x.png` does not.
+        if is_png(entry.path()) && entry.path().is_file() {
             image_paths.push(entry.into_path());
         }
     }
@@ -117,6 +118,31 @@ mod tests {
         assert_eq!(
             resolve_path(&root.join("missing/../frames/./unique")).unwrap(),
             root.join("frames/unique")
+        );
+    }
+
+    #[test]
+    fn ignores_directories_named_like_pngs() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("x.png")).unwrap();
+        fs::write(dir.path().join("x.png/a.png"), b"").unwrap();
+
+        let found = collect_png_files(dir.path(), None).unwrap();
+        assert_eq!(found, [dir.path().join("x.png/a.png")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn includes_symlinks_to_png_files() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("real.png"), b"").unwrap();
+        std::os::unix::fs::symlink(dir.path().join("real.png"), dir.path().join("link.png"))
+            .unwrap();
+
+        let found = collect_png_files(dir.path(), None).unwrap();
+        assert_eq!(
+            found,
+            [dir.path().join("link.png"), dir.path().join("real.png")]
         );
     }
 }

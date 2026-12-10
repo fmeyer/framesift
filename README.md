@@ -1,11 +1,11 @@
-# Screenshotter
+# Framesift
 
 A Rust command-line tool that pulls the visually distinct frames out of a video: one PNG per
 slide, scene or screen state, instead of thousands of near-identical frames.
 
 ## Overview
 
-Screenshotter reads a video file directly (decoded by FFmpeg), or a directory of PNG frames
+Framesift reads a video file directly (decoded by FFmpeg), or a directory of PNG frames
 you extracted yourself. It walks the frames in order and keeps each frame that differs enough
 from the last frame it kept, measured by a combination of changed area and structural
 similarity (SSIM) that is robust to contrast and noise. The original Mean Squared Error (MSE)
@@ -42,21 +42,21 @@ of slipping through in small steps.
 
 - Rust (to build).
 - [FFmpeg](https://ffmpeg.org) for video input: the `ffmpeg` binary must be on `PATH` or next
-  to the `screenshotter` binary (`brew install ffmpeg`, `apt install ffmpeg`). Directory
+  to the `framesift` binary (`brew install ffmpeg`, `apt install ffmpeg`). Directory
   input does not need it.
 
 ## Installation
 
 ```bash
 git clone <repository-url>
-cd screenshotter
+cd framesift
 cargo build --release
 ```
 
 ## Usage
 
 ```bash
-screenshotter --input <video-or-directory> --output <directory> [options]
+framesift --input <video-or-directory> --output <directory> [options]
 ```
 
 ### Options
@@ -77,14 +77,14 @@ screenshotter --input <video-or-directory> --output <directory> [options]
 ### Examples
 ```bash
 # Straight from a video
-screenshotter -i talk.mp4 -o slides
+framesift -i talk.mp4 -o slides
 
 # Sample twice per second, with progress
-screenshotter -i talk.mp4 -o slides -f 2 -p
+framesift -i talk.mp4 -o slides -f 2 -p
 
 # From frames you extracted yourself
 ffmpeg -i talk.mp4 -vf "fps=1" frames/frame_%04d.png
-screenshotter -i frames -o slides -t 1.5
+framesift -i frames -o slides -t 1.5
 ```
 
 ### Output
@@ -118,7 +118,7 @@ diagram. Screen captures with a plain background (terminals, web pages, text sli
 as drawn too; very dense diagrams, mostly filled with tables or text, may be missed.
 
 ```bash
-screenshotter -i talk.mp4 -o diagrams --only-diagrams
+framesift -i talk.mp4 -o diagrams --only-diagrams
 ```
 
 ## Animated Slides as GIFs
@@ -136,7 +136,7 @@ hold the last for 3 s. On an hour-long talk with `--only-diagrams`, this folded 
 into 41 GIFs (99 frames) and 180 single images.
 
 ```bash
-screenshotter -i talk.mp4 -o slides --only-diagrams --gif
+framesift -i talk.mp4 -o slides --only-diagrams --gif
 ```
 
 ## Choosing the Metric

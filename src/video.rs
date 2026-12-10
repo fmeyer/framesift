@@ -1,6 +1,6 @@
 //! Frames decoded straight from a video file by an FFmpeg child process.
 //!
-//! FFmpeg is run as an external program (found on `PATH`, or next to the screenshotter
+//! FFmpeg is run as an external program (found on `PATH`, or next to the framesift
 //! binary) and streams raw RGB frames over a pipe, so no intermediate PNG files are written.
 
 use std::collections::VecDeque;
@@ -13,7 +13,7 @@ use ffmpeg_sidecar::event::{FfmpegEvent, LogLevel, OutputVideoFrame};
 use ffmpeg_sidecar::iter::FfmpegIterator;
 use image::RgbImage;
 
-use crate::error::{Result, ScreenshotterError};
+use crate::error::{FramesiftError, Result};
 use crate::frames::{Frame, FrameError};
 
 /// Iterates over a video sampled at a fixed rate, yielding frames in order.
@@ -56,8 +56,8 @@ impl VideoFrames {
     /// Starts FFmpeg on `path`, sampling `fps` frames per second of video.
     pub fn open(path: &Path, fps: f64) -> Result<Self> {
         if !ffmpeg_is_installed() {
-            return Err(ScreenshotterError::Ffmpeg(
-                "ffmpeg was not found on PATH or next to the screenshotter binary; \
+            return Err(FramesiftError::Ffmpeg(
+                "ffmpeg was not found on PATH or next to the framesift binary; \
                  install FFmpeg (e.g. `brew install ffmpeg` or `apt install ffmpeg`)"
                     .to_string(),
             ));
@@ -72,7 +72,7 @@ impl VideoFrames {
             .spawn()?;
         let events = child
             .iter()
-            .map_err(|e| ScreenshotterError::Ffmpeg(e.to_string()))?;
+            .map_err(|e| FramesiftError::Ffmpeg(e.to_string()))?;
 
         Ok(Self {
             child,
@@ -96,7 +96,7 @@ impl VideoFrames {
                 fps: self.fps,
             });
         }
-        Err(ScreenshotterError::Ffmpeg(format!(
+        Err(FramesiftError::Ffmpeg(format!(
             "ffmpeg failed ({status}){}",
             self.errors.summary()
         )))
@@ -115,7 +115,7 @@ impl VideoFrames {
             }),
             None => Err(FrameError {
                 name,
-                error: ScreenshotterError::Ffmpeg(format!(
+                error: FramesiftError::Ffmpeg(format!(
                     "frame buffer does not match {}x{} {}",
                     raw.width, raw.height, raw.pix_fmt
                 )),

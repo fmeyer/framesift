@@ -5,7 +5,7 @@ use std::fmt;
 
 /// Every failure the tool can report.
 #[derive(Debug)]
-pub enum ScreenshotterError {
+pub enum FramesiftError {
     IoError(std::io::Error),
     ImageError(image::ImageError),
     WalkdirError(walkdir::Error),
@@ -13,45 +13,45 @@ pub enum ScreenshotterError {
     Ffmpeg(String),
 }
 
-impl fmt::Display for ScreenshotterError {
+impl fmt::Display for FramesiftError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ScreenshotterError::IoError(e) => write!(f, "IO error: {e}"),
-            ScreenshotterError::ImageError(e) => write!(f, "Image error: {e}"),
-            ScreenshotterError::WalkdirError(e) => write!(f, "Directory traversal error: {e}"),
-            ScreenshotterError::InvalidInput(msg) => write!(f, "Invalid input: {msg}"),
-            ScreenshotterError::Ffmpeg(msg) => write!(f, "FFmpeg error: {msg}"),
+            FramesiftError::IoError(e) => write!(f, "IO error: {e}"),
+            FramesiftError::ImageError(e) => write!(f, "Image error: {e}"),
+            FramesiftError::WalkdirError(e) => write!(f, "Directory traversal error: {e}"),
+            FramesiftError::InvalidInput(msg) => write!(f, "Invalid input: {msg}"),
+            FramesiftError::Ffmpeg(msg) => write!(f, "FFmpeg error: {msg}"),
         }
     }
 }
 
-impl Error for ScreenshotterError {
+impl Error for FramesiftError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            ScreenshotterError::IoError(e) => Some(e),
-            ScreenshotterError::ImageError(e) => Some(e),
-            ScreenshotterError::WalkdirError(e) => Some(e),
-            ScreenshotterError::InvalidInput(_) | ScreenshotterError::Ffmpeg(_) => None,
+            FramesiftError::IoError(e) => Some(e),
+            FramesiftError::ImageError(e) => Some(e),
+            FramesiftError::WalkdirError(e) => Some(e),
+            FramesiftError::InvalidInput(_) | FramesiftError::Ffmpeg(_) => None,
         }
     }
 }
 
-impl From<std::io::Error> for ScreenshotterError {
+impl From<std::io::Error> for FramesiftError {
     fn from(error: std::io::Error) -> Self {
-        ScreenshotterError::IoError(error)
+        FramesiftError::IoError(error)
     }
 }
 
-impl From<image::ImageError> for ScreenshotterError {
+impl From<image::ImageError> for FramesiftError {
     fn from(error: image::ImageError) -> Self {
-        ScreenshotterError::ImageError(error)
+        FramesiftError::ImageError(error)
     }
 }
 
-impl From<walkdir::Error> for ScreenshotterError {
+impl From<walkdir::Error> for FramesiftError {
     fn from(error: walkdir::Error) -> Self {
-        ScreenshotterError::WalkdirError(error)
+        FramesiftError::WalkdirError(error)
     }
 }
 
-pub type Result<T> = std::result::Result<T, ScreenshotterError>;
+pub type Result<T> = std::result::Result<T, FramesiftError>;

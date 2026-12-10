@@ -10,4 +10,4 @@ pub mod scan;
 pub mod select;
 pub mod video;
 
-pub use error::{Result, ScreenshotterError};
+pub use error::{FramesiftError, Result};

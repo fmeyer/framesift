@@ -14,7 +14,7 @@ fn write_frame(path: &Path, shade: u8) {
 }
 
 fn run(args: &[&Path]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_screenshotter"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_framesift"));
     for (flag, value) in ["-i", "-o"].iter().zip(args) {
         command.arg(flag).arg(value);
     }
@@ -60,7 +60,7 @@ fn nested_output_is_recognised_through_relative_and_dot_dot_paths() {
     write_frame(&dir.path().join("frames/f_1.png"), 255);
 
     for _ in 0..2 {
-        let result = Command::new(env!("CARGO_BIN_EXE_screenshotter"))
+        let result = Command::new(env!("CARGO_BIN_EXE_framesift"))
             .current_dir(dir.path())
             .args(["-i", "frames", "-o", "frames/../frames/unique"])
             .output()
@@ -104,7 +104,7 @@ fn gif_folds_an_animated_slide_and_keeps_a_lone_frame_as_png() {
     write_frame(&input.join("f_4.png"), 0); // a cut to a different (black) frame
     let output = dir.path().join("out");
 
-    let result = Command::new(env!("CARGO_BIN_EXE_screenshotter"))
+    let result = Command::new(env!("CARGO_BIN_EXE_framesift"))
         .arg("-i")
         .arg(&input)
         .arg("-o")
@@ -173,14 +173,14 @@ fn output_equal_to_input_is_rejected() {
 }
 
 /// Whether the video tests can run. They skip when FFmpeg is missing, unless
-/// `SCREENSHOTTER_REQUIRE_FFMPEG` is set (as in CI), where a missing FFmpeg is a failure.
+/// `FRAMESIFT_REQUIRE_FFMPEG` is set (as in CI), where a missing FFmpeg is a failure.
 fn ffmpeg_available() -> bool {
     if ffmpeg_sidecar::command::ffmpeg_is_installed() {
         return true;
     }
     assert!(
-        std::env::var_os("SCREENSHOTTER_REQUIRE_FFMPEG").is_none(),
-        "ffmpeg is not installed but SCREENSHOTTER_REQUIRE_FFMPEG is set"
+        std::env::var_os("FRAMESIFT_REQUIRE_FFMPEG").is_none(),
+        "ffmpeg is not installed but FRAMESIFT_REQUIRE_FFMPEG is set"
     );
     eprintln!("skipping: ffmpeg is not installed");
     false
@@ -247,7 +247,7 @@ fn a_relative_video_name_containing_a_colon_is_read_as_a_file() {
         return;
     };
 
-    let result = Command::new(env!("CARGO_BIN_EXE_screenshotter"))
+    let result = Command::new(env!("CARGO_BIN_EXE_framesift"))
         .current_dir(dir.path())
         .args(["-i", "talk:1.mkv", "-o", "out"])
         .output()
@@ -325,7 +325,7 @@ fn only_diagrams_skips_camera_like_frames() {
     );
 
     let diagrams = dir.path().join("diagrams");
-    let result = Command::new(env!("CARGO_BIN_EXE_screenshotter"))
+    let result = Command::new(env!("CARGO_BIN_EXE_framesift"))
         .arg("-i")
         .arg(&video)
         .arg("-o")

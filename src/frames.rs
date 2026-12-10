@@ -7,7 +7,7 @@ use std::thread;
 
 use image::RgbImage;
 
-use crate::error::{Result, ScreenshotterError};
+use crate::error::{FramesiftError, Result};
 
 /// A decoded frame.
 pub struct Frame {
@@ -43,7 +43,7 @@ impl Frame {
 #[derive(Debug)]
 pub struct FrameError {
     pub name: PathBuf,
-    pub error: ScreenshotterError,
+    pub error: FramesiftError,
 }
 
 impl fmt::Display for FrameError {
@@ -120,7 +120,7 @@ fn decode(root: &Path, path: &Path) -> std::result::Result<Frame, FrameError> {
 fn load_rgb(path: &Path) -> Result<RgbImage> {
     let image = image::open(path)?.into_rgb8();
     if image.width() == 0 || image.height() == 0 {
-        return Err(ScreenshotterError::InvalidInput(format!(
+        return Err(FramesiftError::InvalidInput(format!(
             "Invalid image dimensions: {}x{}",
             image.width(),
             image.height()

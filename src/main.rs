@@ -8,13 +8,13 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
-use screenshotter::classify;
-use screenshotter::fold::{FoldStats, Folder};
-use screenshotter::frames::{DirectoryFrames, Frame, FrameError};
-use screenshotter::scan::{collect_png_files, resolve_path};
-use screenshotter::select::{Decision, Metric, Selector};
-use screenshotter::video::VideoFrames;
-use screenshotter::{Result, ScreenshotterError};
+use framesift::classify;
+use framesift::fold::{FoldStats, Folder};
+use framesift::frames::{DirectoryFrames, Frame, FrameError};
+use framesift::scan::{collect_png_files, resolve_path};
+use framesift::select::{Decision, Metric, Selector};
+use framesift::video::VideoFrames;
+use framesift::{FramesiftError, Result};
 
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
@@ -140,7 +140,7 @@ fn run(args: &Args) -> Result<()> {
     } else if args.input.is_file() {
         run_video(args)?
     } else {
-        return Err(ScreenshotterError::InvalidInput(format!(
+        return Err(FramesiftError::InvalidInput(format!(
             "Input '{}' does not exist",
             args.input.display()
         )));
@@ -183,7 +183,7 @@ fn run_directory(args: &Args) -> Result<Stats> {
     let input_dir = args.input.canonicalize()?;
     let output_dir = resolve_path(&args.output)?;
     if input_dir == output_dir {
-        return Err(ScreenshotterError::InvalidInput(
+        return Err(FramesiftError::InvalidInput(
             "Output directory must differ from the input directory".to_string(),
         ));
     }
@@ -191,7 +191,7 @@ fn run_directory(args: &Args) -> Result<Stats> {
     println!("Scanning for PNG files in '{}'...", args.input.display());
     let paths = collect_png_files(&input_dir, Some(&output_dir))?;
     if paths.is_empty() {
-        return Err(ScreenshotterError::InvalidInput(
+        return Err(FramesiftError::InvalidInput(
             "No PNG files found in input directory".to_string(),
         ));
     }
@@ -307,15 +307,14 @@ mod tests {
 
     #[test]
     fn zero_workers_is_rejected() {
-        let err = Args::try_parse_from(["screenshotter", "-i", "in", "-o", "out", "-w", "0"])
-            .unwrap_err();
+        let err =
+            Args::try_parse_from(["framesift", "-i", "in", "-o", "out", "-w", "0"]).unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
     }
 
     #[test]
     fn positive_workers_are_accepted() {
-        let args =
-            Args::try_parse_from(["screenshotter", "-i", "in", "-o", "out", "-w", "3"]).unwrap();
+        let args = Args::try_parse_from(["framesift", "-i", "in", "-o", "out", "-w", "3"]).unwrap();
         assert_eq!(args.workers, Some(3));
     }
 
@@ -338,7 +337,7 @@ mod tests {
     #[test]
     fn the_threshold_default_depends_on_the_metric() {
         let parse = |extra: &[&str]| {
-            let mut argv = vec!["screenshotter", "-i", "in", "-o", "out"];
+            let mut argv = vec!["framesift", "-i", "in", "-o", "out"];
             argv.extend_from_slice(extra);
             Args::try_parse_from(argv).unwrap()
         };

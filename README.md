@@ -1,33 +1,37 @@
 # Screenshotter
 
-A robust, high-performance Rust tool for extracting unique frames from video sequences using Mean Squared Error (MSE) analysis with comprehensive error handling and parallel processing.
+A Rust command-line tool that pulls the visually distinct frames out of a video: one PNG per
+slide, scene or screen state, instead of thousands of near-identical frames.
 
 ## Overview
 
-Screenshotter processes sequential PNG frames extracted from video files and identifies visually distinct images by computing pixel-level differences between consecutive frames. The tool employs configurable parallel processing with robust error handling to efficiently and reliably handle large frame sequences.
+Screenshotter reads a video file directly (decoded by FFmpeg), or a directory of PNG frames
+you extracted yourself. It walks the frames in order and keeps each frame that differs enough
+from the last frame it kept, measured by Mean Squared Error (MSE).
 
 ## Algorithm
 
-The core algorithm implements Mean Squared Error calculation between consecutive frames:
-
-1. **Frame Processing**: Loads PNG images from input directory in lexicographical order
-2. **MSE Computation**: For each pixel (i,j), calculates:
+1. **Frame source**: a video is sampled at `--fps` frames per second (default 1); a directory
+   is scanned recursively for `.png` files, processed in path order.
+2. **MSE**: each frame is compared with the last kept frame:
    ```
    MSE = Σ[(R₂-R₁)² + (G₂-G₁)² + (B₂-B₁)²] / (3 × width × height)
    ```
-3. **Threshold Evaluation**: Frames exceeding the MSE threshold are copied to output directory
-4. **Parallel Execution**: Uses thread pool sized to available CPU cores for concurrent processing
+   It ranges from 0 (identical) to 65025 (black versus white).
+3. **Selection**: the first frame is always kept. A later frame is kept when its MSE is
+   strictly greater than `--threshold`, or when its dimensions differ from the last kept
+   frame's. A kept frame becomes the new reference.
 
-**Initial Frame Handling**: The first frame is compared against a white baseline image, assuming typical video sequences begin with dark frames.
+Comparing against the last *kept* frame, rather than the previous frame, means gradual change
+(a slow pan, a long fade, a scrolling page) accumulates until it crosses the threshold instead
+of slipping through in small steps.
 
-## Performance Characteristics
+## Requirements
 
-- **Complexity**: O(n×w×h) where n=frames, w=width, h=height
-- **Threading**: Work-stealing queue with configurable worker threads
-- **Memory Usage**: Processes frame pairs on-demand, minimal memory footprint
-- **I/O Pattern**: Sequential read with selective write based on threshold
-- **Scalability**: Automatic CPU core detection with manual override
-- **Error Recovery**: Individual frame failures don't halt processing
+- Rust (to build).
+- [FFmpeg](https://ffmpeg.org) for video input: the `ffmpeg` binary must be on `PATH` or next
+  to the `screenshotter` binary (`brew install ffmpeg`, `apt install ffmpeg`). Directory
+  input does not need it.
 
 ## Installation
 
@@ -39,93 +43,80 @@ cargo build --release
 
 ## Usage
 
-### Basic Operation
 ```bash
-screenshotter --input <frame_directory> --output <output_directory> [--threshold <value>]
+screenshotter --input <video-or-directory> --output <directory> [options]
 ```
 
-### Parameters
-- `--input, -i`: Source directory containing sequential PNG frames
-- `--output, -o`: Destination directory for unique frames
-- `--threshold, -t`: MSE threshold value (default: 499.0)
-- `--workers, -w`: Number of worker threads (default: CPU cores)
-- `--progress, -p`: Show progress information during processing
+### Options
+- `--input, -i`: a video file, or a directory of PNG frames
+- `--output, -o`: directory for the unique frames (created if missing; must differ from the
+  input directory)
+- `--threshold, -t`: MSE threshold (default: 499.0)
+- `--fps, -f`: frames per second to sample from a video (default: 1; ignored for directories)
+- `--workers, -w`: threads decoding PNG frames, at least 1 (default: CPU cores; ignored for
+  videos, where FFmpeg manages its own threads)
+- `--progress, -p`: print each saved frame and a progress line every 10 frames
 
-### Video Frame Extraction
-Extract frames using FFmpeg with consistent naming:
+### Examples
 ```bash
-ffmpeg -i video.mp4 -vf "fps=1" frames/frame_%04d.png
+# Straight from a video
+screenshotter -i talk.mp4 -o slides
+
+# Sample twice per second, with progress
+screenshotter -i talk.mp4 -o slides -f 2 -p
+
+# From frames you extracted yourself
+ffmpeg -i talk.mp4 -vf "fps=1" frames/frame_%04d.png
+screenshotter -i frames -o slides -t 600
 ```
 
-### Advanced Usage
-```bash
-# With custom worker count and progress reporting
-screenshotter -i frames -o unique_frames -t 600 -w 8 -p
+### Output
+- **Video input**: frames are written as `<video-name>_HHhMMmSSsmmm.png`, the position in the
+  video, e.g. `talk_00h12m30s000.png`. Names sort in time order.
+- **Directory input**: kept files are copied unchanged, at the same relative path as in the
+  input directory (so `a/x.png` and `b/x.png` stay separate). If the output directory is
+  inside the input directory, it is skipped when scanning.
 
-# High sensitivity processing
-screenshotter -i frames -o unique_frames -t 200 -p
+With `--progress`:
 ```
+Decoding 'talk.mp4' with FFmpeg at 1 fps
+Using MSE threshold: 499
+Saved: talk_00h00m00s000.png (first frame or dimensions changed)
+Saved: talk_00h00m30s000.png (MSE: 18147.61)
+Processing complete! Saved 2 unique frames to 'slides'
+```
+
 ## Threshold Calibration
 
-MSE values correlate with visual change magnitude:
+MSE values correlate with the magnitude of visual change:
 
-- **100-300**: High sensitivity, captures subtle lighting changes
-- **400-600**: Balanced sensitivity for general content
-- **700+**: Low sensitivity, major scene transitions only
+- **100-300**: high sensitivity, captures subtle lighting changes
+- **400-600**: balanced sensitivity for general content
+- **700+**: low sensitivity, major scene changes only
 
-## Features
+## Error Handling
 
-- **Robust Error Handling**: Comprehensive error recovery and meaningful error messages
-- **Progress Reporting**: Real-time progress feedback during processing
-- **Configurable Threading**: Adjustable worker thread count for optimal performance
-- **Input Validation**: Automatic validation of image dimensions and file integrity
-- **Resource Management**: Efficient memory usage and file handling
-
-### Recovery Features
-
-- **Graceful degradation**: Processing continues even if individual frames fail
-- **Detailed error reporting**: Specific error messages for troubleshooting
-- **Input validation**: Early detection of common issues before processing
-- **Progress tracking**: Resume capability through progress reporting
-
-## Output Format
-
-**Scanning Phase**
-```
-Scanning for PNG files in 'frames'...
-Found 1500 PNG files
-```
-
-**Processing Phase**
-```
-Processing with 8 worker threads
-Using MSE threshold: 499
-Processed 150/1499 pairs (10.0%)
-Processed 300/1499 pairs (20.0%)
-```
-
-**Completion Summary**
-```
-Processing complete! Copied 87 unique frames to 'unique_frames'
-```
-
-**With Progress Flag (-p)**
-```
-Copied: frame_0045.png (MSE: 623.45)
-Copied: frame_0089.png (MSE: 892.12)
-```
+- A PNG that cannot be decoded is reported and skipped; the next frame is compared with the
+  last kept frame. The run ends with a count of skipped frames.
+- If FFmpeg is missing or cannot read the video, its error output is shown and the tool exits
+  with status 1.
 
 ## Limitations
 
-- **Perceptual Accuracy**: MSE may not correlate with human visual perception
-- **Transition Artifacts**: Gradual effects (fades, dissolves) can produce false positives
-- **Format Constraints**: PNG input only, no format conversion
-- **Temporal Assumptions**: Requires chronologically ordered input files
+- **Perceptual accuracy**: MSE does not always match human perception; widespread small
+  changes (noise, compression artefacts, colour grading) can score higher than a small but
+  meaningful one.
+- **Transitions**: fades and dissolves may produce extra frames partway through.
+- **Directory input**: PNG only, processed in path order, so frame numbers must be
+  zero-padded (`frame_0009.png` before `frame_0010.png`). Alpha is ignored.
+
+## Development
+
+```bash
+cargo test     # unit and end-to-end tests; the video tests skip when FFmpeg is missing
+cargo clippy --all-targets
+```
 
 ## Author
 
 Fernando Meyer <fm@pobox.com>
-
-## Version
-
-0.1.0

@@ -33,8 +33,8 @@ struct Args {
     #[arg(short, long, default_value_t = 499.0)]
     threshold: f64,
 
-    /// Number of worker threads (default: CPU cores)
-    #[arg(short, long)]
+    /// Number of worker threads, at least 1 (default: CPU cores)
+    #[arg(short, long, value_parser = parse_workers)]
     workers: Option<usize>,
 
     /// Show progress information
@@ -53,6 +53,15 @@ struct ProcessingResult {
     curr_path: PathBuf,
     mse_value: f64,
     should_copy: bool,
+}
+
+/// Parses `--workers`, rejecting zero: with no workers nothing would ever be processed.
+fn parse_workers(value: &str) -> std::result::Result<usize, String> {
+    match value.parse::<usize>() {
+        Ok(0) => Err("must be at least 1".to_string()),
+        Ok(n) => Ok(n),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 fn main() -> Result<()> {
@@ -278,4 +287,23 @@ fn load_and_validate_image(path: &Path) -> Result<DynamicImage> {
     }
 
     Ok(img)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_workers_is_rejected() {
+        let err = Args::try_parse_from(["screenshotter", "-i", "in", "-o", "out", "-w", "0"])
+            .unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+    }
+
+    #[test]
+    fn positive_workers_are_accepted() {
+        let args =
+            Args::try_parse_from(["screenshotter", "-i", "in", "-o", "out", "-w", "3"]).unwrap();
+        assert_eq!(args.workers, Some(3));
+    }
 }

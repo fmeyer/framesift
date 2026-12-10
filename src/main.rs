@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
+use screenshotter::classify;
 use screenshotter::frames::{DirectoryFrames, Frame, FrameError};
 use screenshotter::scan::{collect_png_files, resolve_path};
 use screenshotter::select::{Decision, Selector};
@@ -38,6 +39,11 @@ struct Args {
     /// Ignored for videos, where FFmpeg manages its own threads
     #[arg(short, long, value_parser = parse_workers)]
     workers: Option<usize>,
+
+    /// Keep only frames that look drawn (diagrams, slides, screen captures) rather than
+    /// filmed; other frames are skipped before comparison
+    #[arg(long)]
+    only_diagrams: bool,
 
     /// Show progress information
     #[arg(short, long)]
@@ -72,6 +78,7 @@ struct Stats {
     processed: usize,
     kept: usize,
     failed: usize,
+    not_diagrams: usize,
 }
 
 fn main() -> ExitCode {
@@ -97,6 +104,12 @@ fn run(args: &Args) -> Result<()> {
         )));
     };
 
+    if stats.not_diagrams > 0 {
+        println!(
+            "Skipped {} frame(s) that do not look like diagrams",
+            stats.not_diagrams
+        );
+    }
     if stats.failed > 0 {
         eprintln!(
             "Warning: {} frame(s) could not be read and were skipped",
@@ -185,6 +198,9 @@ fn select_frames(
             Err(err) => {
                 stats.failed += 1;
                 eprintln!("Skipping unreadable frame {err}");
+            }
+            Ok(frame) if args.only_diagrams && !classify::score(&frame.image).is_diagram() => {
+                stats.not_diagrams += 1;
             }
             Ok(frame) => {
                 if let Decision::Keep { mse } = selector.consider(&frame.image) {

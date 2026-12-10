@@ -236,6 +236,58 @@ fn a_complete_video_has_no_warning() {
 }
 
 #[test]
+fn only_diagrams_skips_camera_like_frames() {
+    if !ffmpeg_available() {
+        return;
+    }
+    // 3 s of a noisy grey "desk", then 3 s of a white slide with two boxes and a line.
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("mixed.mkv");
+    let status = Command::new("ffmpeg")
+        .args(["-v", "error", "-y"])
+        .args(["-f", "lavfi", "-i", "color=c=0x707070:s=320x180:r=10:d=3"])
+        .args(["-f", "lavfi", "-i", "color=c=white:s=320x180:r=10:d=3"])
+        .args([
+            "-filter_complex",
+            "[0]noise=alls=25:allf=t,format=yuv444p[cam];\
+             [1]drawbox=x=20:y=40:w=80:h=60:c=0xF5CDC8:t=fill,\
+             drawbox=x=200:y=40:w=80:h=100:c=0xB4DCFA:t=fill,\
+             drawbox=x=100:y=70:w=100:h=3:c=black:t=fill,format=yuv444p[slide];\
+             [cam][slide]concat=n=2:v=1",
+        ])
+        .args(["-c:v", "ffv1"])
+        .arg(format!("file:{}", video.display()))
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let all = dir.path().join("all");
+    assert!(run(&[&video, &all]).status.success());
+    let unfiltered = pngs(&all);
+    assert!(
+        unfiltered.contains(&PathBuf::from("mixed_00h00m00s000.png")),
+        "without the flag the camera-like frame is kept: {unfiltered:?}"
+    );
+
+    let diagrams = dir.path().join("diagrams");
+    let result = Command::new(env!("CARGO_BIN_EXE_screenshotter"))
+        .arg("-i")
+        .arg(&video)
+        .arg("-o")
+        .arg(&diagrams)
+        .arg("--only-diagrams")
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(pngs(&diagrams), [PathBuf::from("mixed_00h00m03s000.png")]);
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        stdout.contains("Skipped 3 frame(s) that do not look like diagrams"),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn a_file_that_is_not_a_video_fails_with_ffmpegs_error() {
     if !ffmpeg_available() {
         return;

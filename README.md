@@ -56,6 +56,7 @@ screenshotter --input <video-or-directory> --output <directory> [options]
   directories)
 - `--workers, -w`: threads decoding PNG frames, at least 1 (default: CPU cores; ignored for
   videos, where FFmpeg manages its own threads)
+- `--only-diagrams`: keep only frames that look drawn rather than filmed (see below)
 - `--progress, -p`: print each saved frame and a progress line every 10 frames
 
 ### Examples
@@ -86,6 +87,23 @@ Using MSE threshold: 499
 Saved: talk_00h00m00s000.png (first frame or dimensions changed)
 Saved: talk_00h00m30s000.png (MSE: 18147.61)
 Processing complete! Saved 2 unique frames to 'slides'
+```
+
+## Diagrams Only
+
+`--only-diagrams` drops frames that look like camera footage before they are compared, so
+only diagrams and slides are kept, and each is compared with the last kept diagram.
+
+A frame counts as drawn when, on a 320-pixel-wide thumbnail, at least 40% of it is within 3
+levels of its exact background colour and at least 85% of neighbouring pixels are identical.
+Digitally drawn backgrounds meet both; camera shots, even of an object on a plain desk, have
+lighting gradients and noise and meet neither. On an hour-long video mixing camera footage,
+diagrams and screen captures, this rejected every camera shot and kept every box-and-arrow
+diagram. Screen captures with a plain background (terminals, web pages, text slides) count
+as drawn too; very dense diagrams, mostly filled with tables or text, may be missed.
+
+```bash
+screenshotter -i talk.mp4 -o diagrams --only-diagrams
 ```
 
 ## Threshold Calibration

@@ -3,7 +3,9 @@
 //! frames whose difference exceeds a threshold are considered unique.
 
 pub mod error;
+pub mod frames;
 pub mod metrics;
 pub mod scan;
+pub mod select;
 
 pub use error::{Result, ScreenshotterError};

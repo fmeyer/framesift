@@ -1,70 +1,22 @@
-//! A robust program that iterates over a directory of PNG images, typically frames extracted from a video,
-//! and selects unique images. It employs the Mean Squared Error (MSE) algorithm to compute the
-//! difference between each image and its predecessor. The selection of unique images is based on
-//! this difference exceeding a specified threshold.
+//! Command-line entry point. See the library crate for the frame selection logic.
 //!
 //! ## Assumptions
-//! - **Image Format**: The program processes only PNG images. It does not perform format conversion
-//!   or resizing.
-//! - **Frame Extraction**: Frames are expected to be extracted from videos using the following FFmpeg
-//!   command: `ffmpeg -i video.mp4 -vf "fps=1" output_%04d.png`. This ensures consistent image sizes
-//!   and formats, simplifying processing.
-//! - **Initial Frame Comparison**: The first image is compared against a blank (white) image. This is
-//!   based on the assumption that most videos start with a black screen, and thus the initial frame
-//!   should significantly differ from a white image.
-//!
+//! - **Image Format**: The program processes only PNG images. It does not perform format
+//!   conversion or resizing.
+//! - **Frame Extraction**: Frames are expected to be extracted from videos using the following
+//!   FFmpeg command: `ffmpeg -i video.mp4 -vf "fps=1" output_%04d.png`. This ensures
+//!   consistent image sizes and formats, simplifying processing.
 
 use clap::Parser;
-use image::{DynamicImage, RgbaImage};
-use std::error::Error;
-use std::fmt;
+use image::DynamicImage;
+use screenshotter::metrics::mse;
+use screenshotter::scan::collect_png_files;
+use screenshotter::{Result, ScreenshotterError};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use walkdir::WalkDir;
-
-#[derive(Debug)]
-enum ScreenshotterError {
-    IoError(std::io::Error),
-    ImageError(image::ImageError),
-    WalkdirError(walkdir::Error),
-    InvalidInput(String),
-}
-
-impl fmt::Display for ScreenshotterError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ScreenshotterError::IoError(e) => write!(f, "IO error: {}", e),
-            ScreenshotterError::ImageError(e) => write!(f, "Image error: {}", e),
-            ScreenshotterError::WalkdirError(e) => write!(f, "Directory traversal error: {}", e),
-            ScreenshotterError::InvalidInput(msg) => write!(f, "Invalid input: {}", msg),
-        }
-    }
-}
-
-impl Error for ScreenshotterError {}
-
-impl From<std::io::Error> for ScreenshotterError {
-    fn from(error: std::io::Error) -> Self {
-        ScreenshotterError::IoError(error)
-    }
-}
-
-impl From<image::ImageError> for ScreenshotterError {
-    fn from(error: image::ImageError) -> Self {
-        ScreenshotterError::ImageError(error)
-    }
-}
-
-impl From<walkdir::Error> for ScreenshotterError {
-    fn from(error: walkdir::Error) -> Self {
-        ScreenshotterError::WalkdirError(error)
-    }
-}
-
-type Result<T> = std::result::Result<T, ScreenshotterError>;
 
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
@@ -172,23 +124,6 @@ fn main() -> Result<()> {
         copied_count, args.output
     );
     Ok(())
-}
-
-fn collect_png_files(input_dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut image_paths = Vec::new();
-
-    for entry in WalkDir::new(input_dir) {
-        let entry = entry?;
-        if let Some(extension) = entry.path().extension() {
-            if extension.to_string_lossy().to_lowercase() == "png" {
-                image_paths.push(entry.into_path());
-            }
-        }
-    }
-
-    // Sort paths to ensure chronological processing
-    image_paths.sort();
-    Ok(image_paths)
 }
 
 fn process_images(
@@ -343,37 +278,4 @@ fn load_and_validate_image(path: &Path) -> Result<DynamicImage> {
     }
 
     Ok(img)
-}
-
-/// Calculates the Mean Squared Error (MSE) between two images.
-///
-/// The MSE is computed by averaging the squared intensity differences of corresponding pixels
-/// between the two images. A lower MSE value indicates higher similarity between the images.
-///
-/// # Limitations:
-/// - **Perceptual Similarity**: The MSE metric may not always align with human perception of
-///   image similarity. For instance, two images with minor but widespread differences might
-///   result in a high MSE, even though they appear similar to the human eye.
-/// - **False Positives During Transitions**: In scenarios like fade-in and fade-out effects in videos,
-///   the gradual change in pixel intensities can lead to high MSE values. This can trigger false positives
-///   in detecting image uniqueness, as the content of the image might not be significantly different.
-/// - **Pixel Intensity Distance**: A large Euclidean distance between pixel intensities does not
-///   necessarily imply a substantial difference in the image content. Variations in lighting,
-///   color grading, or compression artifacts can affect MSE without major content changes.
-fn mse(lhs: &RgbaImage, rhs: &RgbaImage) -> f64 {
-    let num_pixels = (lhs.width() * lhs.height()) as f64;
-
-    let sum: f64 = lhs
-        .pixels()
-        .zip(rhs.pixels())
-        .map(|(p1, p2)| {
-            let r_diff = p2[0] as f64 - p1[0] as f64;
-            let g_diff = p2[1] as f64 - p1[1] as f64;
-            let b_diff = p2[2] as f64 - p1[2] as f64;
-
-            (r_diff * r_diff + g_diff * g_diff + b_diff * b_diff) / 3.0
-        })
-        .sum();
-
-    sum / num_pixels
 }

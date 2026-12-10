@@ -3,6 +3,7 @@
 //! FFmpeg is run as an external program (found on `PATH`, or next to the screenshotter
 //! binary) and streams raw RGB frames over a pipe, so no intermediate PNG files are written.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use ffmpeg_sidecar::child::FfmpegChild;
@@ -40,7 +41,7 @@ impl VideoFrames {
 
         let mut child = FfmpegCommand::new()
             .hide_banner()
-            .input(path)
+            .input(file_url(path)?)
             .args(["-an", "-sn", "-dn"])
             .filter(format!("fps={fps}"))
             .rawvideo()
@@ -124,6 +125,14 @@ impl Drop for VideoFrames {
     }
 }
 
+/// Spells `path` as an FFmpeg `file:` URL. Given a bare name, FFmpeg treats anything before
+/// a colon as a protocol, so `talk:1.mkv` would fail with "Protocol not found".
+fn file_url(path: &Path) -> Result<OsString> {
+    let mut url = OsString::from("file:");
+    url.push(std::path::absolute(path)?);
+    Ok(url)
+}
+
 /// Output name for a frame taken `seconds` into the video, e.g. `talk_00h01m23s500.png`.
 /// Names sort in time order.
 fn frame_name(stem: &str, seconds: f64) -> PathBuf {
@@ -139,6 +148,13 @@ fn frame_name(stem: &str, seconds: f64) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paths_are_passed_as_absolute_file_urls() {
+        let url = file_url(Path::new("talk:1.mkv")).unwrap();
+        let expected = std::env::current_dir().unwrap().join("talk:1.mkv");
+        assert_eq!(url, OsString::from(format!("file:{}", expected.display())));
+    }
 
     #[test]
     fn frame_names_encode_the_timestamp() {

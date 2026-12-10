@@ -95,7 +95,8 @@ fn write_black_then_white_clip(path: &Path) -> Option<()> {
         .args(["-f", "lavfi", "-i", "color=c=black:s=32x32:r=10:d=3"])
         .args(["-f", "lavfi", "-i", "color=c=white:s=32x32:r=10:d=3"])
         .args(["-filter_complex", "[0][1]concat=n=2:v=1", "-c:v", "ffv1"])
-        .arg(path)
+        // `file:` so FFmpeg does not read a colon in the name as a protocol.
+        .arg(format!("file:{}", path.display()))
         .status()
         .unwrap();
     assert!(status.success());
@@ -134,6 +135,23 @@ fn a_video_is_decoded_directly_and_scene_changes_are_saved() {
         second.pixels().all(|p| p.0.iter().all(|&c| c > 247)),
         "second frame is white"
     );
+}
+
+#[cfg(unix)] // colons are not allowed in Windows file names
+#[test]
+fn a_relative_video_name_containing_a_colon_is_read_as_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(()) = write_black_then_white_clip(&dir.path().join("talk:1.mkv")) else {
+        return;
+    };
+
+    let result = Command::new(env!("CARGO_BIN_EXE_screenshotter"))
+        .current_dir(dir.path())
+        .args(["-i", "talk:1.mkv", "-o", "out"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(pngs(&dir.path().join("out")).len(), 2);
 }
 
 #[test]

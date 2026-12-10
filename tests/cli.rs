@@ -54,6 +54,28 @@ fn rerunning_with_output_inside_input_ignores_previous_output() {
 }
 
 #[test]
+fn nested_output_is_recognised_through_relative_and_dot_dot_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    write_frame(&dir.path().join("frames/f_0.png"), 0);
+    write_frame(&dir.path().join("frames/f_1.png"), 255);
+
+    for _ in 0..2 {
+        let result = Command::new(env!("CARGO_BIN_EXE_screenshotter"))
+            .current_dir(dir.path())
+            .args(["-i", "frames", "-o", "frames/../frames/unique"])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(stdout.contains("Found 2 PNG files"), "{stdout}");
+    }
+    assert_eq!(
+        pngs(&dir.path().join("frames/unique")),
+        [PathBuf::from("f_0.png"), PathBuf::from("f_1.png")]
+    );
+}
+
+#[test]
 fn files_with_the_same_name_in_different_folders_do_not_collide() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("in");
@@ -95,11 +117,24 @@ fn output_equal_to_input_is_rejected() {
     );
 }
 
+/// Whether the video tests can run. They skip when FFmpeg is missing, unless
+/// `SCREENSHOTTER_REQUIRE_FFMPEG` is set (as in CI), where a missing FFmpeg is a failure.
+fn ffmpeg_available() -> bool {
+    if ffmpeg_sidecar::command::ffmpeg_is_installed() {
+        return true;
+    }
+    assert!(
+        std::env::var_os("SCREENSHOTTER_REQUIRE_FFMPEG").is_none(),
+        "ffmpeg is not installed but SCREENSHOTTER_REQUIRE_FFMPEG is set"
+    );
+    eprintln!("skipping: ffmpeg is not installed");
+    false
+}
+
 /// Writes a lossless clip: 3 s of black, then 3 s of white, at 10 fps.
-/// Returns `None` (and the test should skip) when FFmpeg is not installed.
+/// Returns `None` (and the test should skip) when FFmpeg is not available.
 fn write_black_then_white_clip(path: &Path) -> Option<()> {
-    if !ffmpeg_sidecar::command::ffmpeg_is_installed() {
-        eprintln!("skipping: ffmpeg is not installed");
+    if !ffmpeg_available() {
         return None;
     }
     let status = Command::new("ffmpeg")
@@ -202,8 +237,7 @@ fn a_complete_video_has_no_warning() {
 
 #[test]
 fn a_file_that_is_not_a_video_fails_with_ffmpegs_error() {
-    if !ffmpeg_sidecar::command::ffmpeg_is_installed() {
-        eprintln!("skipping: ffmpeg is not installed");
+    if !ffmpeg_available() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -219,4 +253,6 @@ fn a_file_that_is_not_a_video_fails_with_ffmpegs_error() {
         stderr.contains("Error: FFmpeg error: ffmpeg failed"),
         "{stderr}"
     );
+    // FFmpeg's own explanation is passed on.
+    assert!(stderr.contains("Invalid data found"), "{stderr}");
 }

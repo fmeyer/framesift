@@ -8,6 +8,8 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Fail, rather than skip, the video tests if the FFmpeg install did not work.
+  SCREENSHOTTER_REQUIRE_FFMPEG: "1"
 
 jobs:
   build:

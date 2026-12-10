@@ -154,7 +154,16 @@ fn run_video(args: &Args) -> Result<Stats> {
     // video does not leave an empty directory behind.
     let mut frames = VideoFrames::open(&args.input, args.fps)?;
     let stats = select_frames(&mut frames, None, args)?;
-    frames.finish()?;
+    let completion = frames.finish()?;
+    if let (Some(missing), Some(reported)) = (completion.missing_seconds(), completion.reported) {
+        eprintln!(
+            "Warning: frames stopped at {} but the video reports a length of {} \
+             ({} missing); the file may be incomplete or damaged",
+            clock(completion.decoded),
+            clock(reported),
+            clock(missing)
+        );
+    }
     Ok(stats)
 }
 
@@ -217,6 +226,12 @@ fn save(frame: &Frame, args: &Args) -> Result<()> {
     Ok(())
 }
 
+/// Formats seconds as `H:MM:SS`.
+fn clock(seconds: f64) -> String {
+    let total = seconds.round() as u64;
+    format!("{}:{:02}:{:02}", total / 3600, total / 60 % 60, total % 60)
+}
+
 fn describe(mse: Option<f64>) -> String {
     match mse {
         Some(value) => format!("MSE: {value:.2}"),
@@ -240,6 +255,13 @@ mod tests {
         let args =
             Args::try_parse_from(["screenshotter", "-i", "in", "-o", "out", "-w", "3"]).unwrap();
         assert_eq!(args.workers, Some(3));
+    }
+
+    #[test]
+    fn clock_formats_hours_minutes_seconds() {
+        assert_eq!(clock(0.0), "0:00:00");
+        assert_eq!(clock(1795.6), "0:29:56");
+        assert_eq!(clock(3619.6), "1:00:20");
     }
 
     #[test]

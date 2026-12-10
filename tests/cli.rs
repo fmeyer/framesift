@@ -167,6 +167,40 @@ fn a_relative_video_name_containing_a_colon_is_read_as_a_file() {
 }
 
 #[test]
+fn a_truncated_video_is_processed_with_a_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let full = dir.path().join("full.mkv");
+    let Some(()) = write_black_then_white_clip(&full) else {
+        return;
+    };
+    // Keep the first half, as a download in progress would: the header still says 6 s.
+    let bytes = fs::read(&full).unwrap();
+    let partial = dir.path().join("partial.mkv");
+    fs::write(&partial, &bytes[..bytes.len() / 2]).unwrap();
+
+    let result = run(&[&partial, &dir.path().join("out")]);
+    assert!(result.status.success(), "{result:?}");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        stderr.contains("but the video reports a length of 0:00:06"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_complete_video_has_no_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("clip.mkv");
+    let Some(()) = write_black_then_white_clip(&video) else {
+        return;
+    };
+
+    let result = run(&[&video, &dir.path().join("out")]);
+    assert!(result.status.success(), "{result:?}");
+    assert!(!String::from_utf8_lossy(&result.stderr).contains("Warning"));
+}
+
+#[test]
 fn a_file_that_is_not_a_video_fails_with_ffmpegs_error() {
     if !ffmpeg_sidecar::command::ffmpeg_is_installed() {
         eprintln!("skipping: ffmpeg is not installed");

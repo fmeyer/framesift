@@ -27,6 +27,29 @@ pub struct VideoFrames {
     fps: f64,
     index: usize,
     errors: RecentErrors,
+    duration: Option<f64>,
+}
+
+/// How far decoding got, returned by [`VideoFrames::finish`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Completion {
+    /// Seconds of video covered by the frames decoded.
+    pub decoded: f64,
+    /// Duration the file's metadata claims, if FFmpeg reported one.
+    pub reported: Option<f64>,
+    /// The sampling rate, which sets how close `decoded` can get to `reported`.
+    pub fps: f64,
+}
+
+impl Completion {
+    /// Seconds between the last frame decoded and the reported end of the video, when that
+    /// is more than sampling can explain, as for a file that is still downloading.
+    pub fn missing_seconds(&self) -> Option<f64> {
+        let reported = self.reported?;
+        let tolerance = (2.0 / self.fps).max(2.0);
+        let missing = reported - self.decoded;
+        (missing > tolerance).then_some(missing)
+    }
 }
 
 impl VideoFrames {
@@ -61,14 +84,20 @@ impl VideoFrames {
             fps,
             index: 0,
             errors: RecentErrors::default(),
+            duration: None,
         })
     }
 
-    /// Waits for FFmpeg to exit and reports its error output if it failed.
-    pub fn finish(mut self) -> Result<()> {
+    /// Waits for FFmpeg to exit and reports its error output if it failed, or how far
+    /// decoding got if it succeeded.
+    pub fn finish(mut self) -> Result<Completion> {
         let status = self.child.wait()?;
         if status.success() {
-            return Ok(());
+            return Ok(Completion {
+                decoded: self.index as f64 / self.fps,
+                reported: self.duration,
+                fps: self.fps,
+            });
         }
         Err(ScreenshotterError::Ffmpeg(format!(
             "ffmpeg failed ({status}){}",
@@ -103,6 +132,9 @@ impl Iterator for VideoFrames {
         while let Some(event) = self.events.next() {
             match event {
                 FfmpegEvent::OutputFrame(raw) => return Some(self.frame_from(raw)),
+                FfmpegEvent::ParsedDuration(parsed) if parsed.input_index == 0 => {
+                    self.duration = Some(parsed.duration);
+                }
                 FfmpegEvent::Error(message)
                 | FfmpegEvent::Log(LogLevel::Error | LogLevel::Fatal, message) => {
                     self.errors.push(message);
@@ -177,6 +209,24 @@ fn frame_name(stem: &str, seconds: f64) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_video_that_stops_early_is_reported_as_incomplete() {
+        let completion = |decoded, reported, fps| Completion {
+            decoded,
+            reported,
+            fps,
+        };
+        // Sampling at 1 fps can end up to a couple of seconds short of the end.
+        assert_eq!(completion(59.0, Some(60.4), 1.0).missing_seconds(), None);
+        assert_eq!(completion(60.0, None, 1.0).missing_seconds(), None);
+        assert_eq!(
+            completion(1796.0, Some(3619.0), 1.0).missing_seconds(),
+            Some(1823.0)
+        );
+        // At 0.1 fps one sample covers 10 s, so 15 s short is still complete.
+        assert_eq!(completion(50.0, Some(65.0), 0.1).missing_seconds(), None);
+    }
 
     #[test]
     fn only_the_last_error_lines_are_kept() {

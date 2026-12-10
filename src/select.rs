@@ -20,31 +20,36 @@ impl Decision {
     }
 }
 
-/// Decides, frame by frame, whether each frame differs enough from its predecessor.
+/// Decides, frame by frame, whether each frame differs enough from the last frame kept.
+///
+/// Comparing against the last *kept* frame rather than the immediate predecessor means
+/// gradual change (a slow pan, a long fade) accumulates until it crosses the threshold,
+/// instead of going unnoticed because every individual step is small.
 pub struct Selector {
     threshold: f64,
-    previous: Option<RgbImage>,
+    reference: Option<RgbImage>,
 }
 
 impl Selector {
     pub fn new(threshold: f64) -> Self {
         Self {
             threshold,
-            previous: None,
+            reference: None,
         }
     }
 
     /// Classifies `image`, the next frame of the sequence. The first frame is always kept;
-    /// any later frame is kept when its MSE against the previous frame is strictly greater
-    /// than the threshold, or when its dimensions differ from the previous frame's.
+    /// any later frame is kept when its MSE against the last kept frame is strictly greater
+    /// than the threshold, or when its dimensions differ from that frame's. A kept frame
+    /// becomes the new reference.
     pub fn consider(&mut self, image: RgbImage) -> Decision {
-        let decision = match &self.previous {
+        let decision = match &self.reference {
             None => Decision::Keep { mse: None },
-            Some(previous) if previous.dimensions() != image.dimensions() => {
+            Some(reference) if reference.dimensions() != image.dimensions() => {
                 Decision::Keep { mse: None }
             }
-            Some(previous) => {
-                let error = mse(previous, &image);
+            Some(reference) => {
+                let error = mse(reference, &image);
                 if error > self.threshold {
                     Decision::Keep { mse: Some(error) }
                 } else {
@@ -52,7 +57,9 @@ impl Selector {
                 }
             }
         };
-        self.previous = Some(image);
+        if decision.is_keep() {
+            self.reference = Some(image);
+        }
         decision
     }
 }
@@ -75,7 +82,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_frames_that_differ_from_their_predecessor() {
+    fn keeps_frames_that_differ_from_the_last_kept_frame() {
         let kept = run(
             499.0,
             vec![shade(0), shade(0), shade(255), shade(255), shade(0)],
@@ -88,6 +95,24 @@ mod tests {
         // A difference of 30 on every channel gives an MSE of exactly 900.
         assert_eq!(run(900.0, vec![shade(0), shade(30)]), [true, false]);
         assert_eq!(run(899.9, vec![shade(0), shade(30)]), [true, true]);
+    }
+
+    #[test]
+    fn gradual_change_accumulates_against_the_last_kept_frame() {
+        // Each step is 20 per channel (MSE 400, under the threshold), but two steps from
+        // the last kept frame make 40 (MSE 1600), so every second frame is kept.
+        let ramp = (0..6).map(|i| shade(20 * i)).collect();
+        assert_eq!(run(499.0, ramp), [true, false, true, false, true, false]);
+    }
+
+    #[test]
+    fn a_skipped_frame_does_not_become_the_reference() {
+        // The third frame is measured against the kept first frame (MSE 0),
+        // not against the skipped second one (which would give MSE 400).
+        let mut selector = Selector::new(499.0);
+        selector.consider(shade(0));
+        assert_eq!(selector.consider(shade(20)), Decision::Skip { mse: 400.0 });
+        assert_eq!(selector.consider(shade(0)), Decision::Skip { mse: 0.0 });
     }
 
     #[test]

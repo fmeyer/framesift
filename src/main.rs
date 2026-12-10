@@ -10,7 +10,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use screenshotter::frames::{DirectoryFrames, Frame, FrameError};
-use screenshotter::scan::collect_png_files;
+use screenshotter::scan::{collect_png_files, resolve_path};
 use screenshotter::select::{Decision, Selector};
 use screenshotter::video::VideoFrames;
 use screenshotter::{Result, ScreenshotterError};
@@ -108,12 +108,10 @@ fn run(args: &Args) -> Result<()> {
 }
 
 fn run_directory(args: &Args) -> Result<Stats> {
-    fs::create_dir_all(&args.output)?;
-
     // Compare canonical forms so that `-i frames -o frames/../frames/unique` is still
-    // recognised as nested.
+    // recognised as nested. The output directory is only created when a frame is saved.
     let input_dir = args.input.canonicalize()?;
-    let output_dir = args.output.canonicalize()?;
+    let output_dir = resolve_path(&args.output)?;
     if input_dir == output_dir {
         return Err(ScreenshotterError::InvalidInput(
             "Output directory must differ from the input directory".to_string(),
@@ -148,10 +146,9 @@ fn run_video(args: &Args) -> Result<Stats> {
     );
     println!("Using MSE threshold: {}", args.threshold);
 
-    // Start FFmpeg before creating the output directory, so a missing FFmpeg
-    // does not leave an empty directory behind.
+    // The output directory is only created when a frame is saved, so an unreadable
+    // video does not leave an empty directory behind.
     let mut frames = VideoFrames::open(&args.input, args.fps)?;
-    fs::create_dir_all(&args.output)?;
     let stats = select_frames(&mut frames, None, args)?;
     frames.finish()?;
     Ok(stats)

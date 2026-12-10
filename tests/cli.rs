@@ -70,6 +70,18 @@ fn files_with_the_same_name_in_different_folders_do_not_collide() {
 }
 
 #[test]
+fn an_input_without_frames_leaves_no_output_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("empty");
+    fs::create_dir(&input).unwrap();
+    let output = dir.path().join("out");
+
+    let result = run(&[&input, &output]);
+    assert!(!result.status.success());
+    assert!(!output.exists());
+}
+
+#[test]
 fn output_equal_to_input_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
     write_frame(&dir.path().join("f_0.png"), 0);
@@ -164,8 +176,10 @@ fn a_file_that_is_not_a_video_fails_with_ffmpegs_error() {
     let bogus = dir.path().join("notes.mp4");
     fs::write(&bogus, b"this is not a video").unwrap();
 
-    let result = run(&[&bogus, &dir.path().join("out")]);
+    let output = dir.path().join("out");
+    let result = run(&[&bogus, &output]);
     assert!(!result.status.success());
+    assert!(!output.exists(), "no output directory is left behind");
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(
         stderr.contains("Error: FFmpeg error: ffmpeg failed"),

@@ -1,6 +1,6 @@
 //! Discovery of input frames on disk.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use walkdir::WalkDir;
 
@@ -27,6 +27,30 @@ pub fn collect_png_files(input_dir: &Path, exclude: Option<&Path>) -> Result<Vec
 
     image_paths.sort();
     Ok(image_paths)
+}
+
+/// Canonical form of `path`, which need not exist yet. The nearest existing ancestor is
+/// canonicalized and the remaining components are appended with `.` and `..` resolved
+/// lexically; components that do not exist cannot be symlinks, so the result is exact.
+pub fn resolve_path(path: &Path) -> std::io::Result<PathBuf> {
+    let absolute = std::path::absolute(path)?;
+    for ancestor in absolute.ancestors() {
+        let Ok(mut resolved) = ancestor.canonicalize() else {
+            continue;
+        };
+        let rest = absolute.strip_prefix(ancestor).unwrap_or(Path::new(""));
+        for component in rest.components() {
+            match component {
+                Component::ParentDir => {
+                    resolved.pop();
+                }
+                Component::CurDir => {}
+                other => resolved.push(other),
+            }
+        }
+        return Ok(resolved);
+    }
+    Ok(absolute)
 }
 
 fn is_png(path: &Path) -> bool {
@@ -72,5 +96,27 @@ mod tests {
 
         let found = collect_png_files(dir.path(), Some(&out)).unwrap();
         assert_eq!(found, [dir.path().join("a.png")]);
+    }
+
+    #[test]
+    fn resolves_existing_paths_canonically() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::create_dir(root.join("a")).unwrap();
+        assert_eq!(
+            resolve_path(&root.join("a/./../a")).unwrap(),
+            root.join("a")
+        );
+    }
+
+    #[test]
+    fn resolves_paths_that_do_not_exist_yet() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::create_dir(root.join("frames")).unwrap();
+        assert_eq!(
+            resolve_path(&root.join("missing/../frames/./unique")).unwrap(),
+            root.join("frames/unique")
+        );
     }
 }

@@ -11,10 +11,11 @@ use crate::error::{Result, ScreenshotterError};
 
 /// A decoded frame.
 pub struct Frame {
-    /// Path of the frame relative to the input directory.
+    /// Path to write the frame to, relative to the output directory.
     pub name: PathBuf,
-    /// File the frame was decoded from; it is copied verbatim when the frame is kept.
-    pub origin: PathBuf,
+    /// File the frame was decoded from, copied verbatim when the frame is kept.
+    /// `None` when the frame only exists in memory and must be encoded.
+    pub origin: Option<PathBuf>,
     pub image: RgbImage,
 }
 
@@ -88,7 +89,7 @@ fn decode(root: &Path, path: &Path) -> std::result::Result<Frame, FrameError> {
     match load_rgb(path) {
         Ok(image) => Ok(Frame {
             name,
-            origin: path.to_path_buf(),
+            origin: Some(path.to_path_buf()),
             image,
         }),
         Err(error) => Err(FrameError { name, error }),
@@ -162,6 +163,6 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(frame.name, PathBuf::from("sub/a.png"));
-        assert_eq!(frame.origin, path);
+        assert_eq!(frame.origin, Some(path));
     }
 }

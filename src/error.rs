@@ -10,6 +10,7 @@ pub enum ScreenshotterError {
     ImageError(image::ImageError),
     WalkdirError(walkdir::Error),
     InvalidInput(String),
+    Ffmpeg(String),
 }
 
 impl fmt::Display for ScreenshotterError {
@@ -19,6 +20,7 @@ impl fmt::Display for ScreenshotterError {
             ScreenshotterError::ImageError(e) => write!(f, "Image error: {e}"),
             ScreenshotterError::WalkdirError(e) => write!(f, "Directory traversal error: {e}"),
             ScreenshotterError::InvalidInput(msg) => write!(f, "Invalid input: {msg}"),
+            ScreenshotterError::Ffmpeg(msg) => write!(f, "FFmpeg error: {msg}"),
         }
     }
 }
@@ -29,7 +31,7 @@ impl Error for ScreenshotterError {
             ScreenshotterError::IoError(e) => Some(e),
             ScreenshotterError::ImageError(e) => Some(e),
             ScreenshotterError::WalkdirError(e) => Some(e),
-            ScreenshotterError::InvalidInput(_) => None,
+            ScreenshotterError::InvalidInput(_) | ScreenshotterError::Ffmpeg(_) => None,
         }
     }
 }

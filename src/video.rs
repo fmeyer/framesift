@@ -1,0 +1,172 @@
+//! Frames decoded straight from a video file by an FFmpeg child process.
+//!
+//! FFmpeg is run as an external program (found on `PATH`, or next to the screenshotter
+//! binary) and streams raw RGB frames over a pipe, so no intermediate PNG files are written.
+
+use std::path::{Path, PathBuf};
+
+use ffmpeg_sidecar::child::FfmpegChild;
+use ffmpeg_sidecar::command::{ffmpeg_is_installed, FfmpegCommand};
+use ffmpeg_sidecar::event::{FfmpegEvent, LogLevel, OutputVideoFrame};
+use ffmpeg_sidecar::iter::FfmpegIterator;
+use image::RgbImage;
+
+use crate::error::{Result, ScreenshotterError};
+use crate::frames::{Frame, FrameError};
+
+/// Iterates over a video sampled at a fixed rate, yielding frames in order.
+///
+/// Iterate to the end, then call [`VideoFrames::finish`] to learn whether FFmpeg succeeded.
+/// Dropping the iterator early stops FFmpeg.
+pub struct VideoFrames {
+    child: FfmpegChild,
+    events: FfmpegIterator,
+    stem: String,
+    fps: f64,
+    index: usize,
+    errors: Vec<String>,
+}
+
+impl VideoFrames {
+    /// Starts FFmpeg on `path`, sampling `fps` frames per second of video.
+    pub fn open(path: &Path, fps: f64) -> Result<Self> {
+        if !ffmpeg_is_installed() {
+            return Err(ScreenshotterError::Ffmpeg(
+                "ffmpeg was not found on PATH or next to the screenshotter binary; \
+                 install FFmpeg (e.g. `brew install ffmpeg` or `apt install ffmpeg`)"
+                    .to_string(),
+            ));
+        }
+
+        let mut child = FfmpegCommand::new()
+            .hide_banner()
+            .input(path)
+            .args(["-an", "-sn", "-dn"])
+            .filter(format!("fps={fps}"))
+            .rawvideo()
+            .spawn()?;
+        let events = child
+            .iter()
+            .map_err(|e| ScreenshotterError::Ffmpeg(e.to_string()))?;
+
+        let stem = path
+            .file_stem()
+            .map_or_else(|| "frame".to_string(), |s| s.to_string_lossy().into_owned());
+        Ok(Self {
+            child,
+            events,
+            stem,
+            fps,
+            index: 0,
+            errors: Vec::new(),
+        })
+    }
+
+    /// Waits for FFmpeg to exit and reports its error output if it failed.
+    pub fn finish(mut self) -> Result<()> {
+        let status = self.child.wait()?;
+        if status.success() {
+            return Ok(());
+        }
+        let detail = if self.errors.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", self.errors.join("; "))
+        };
+        Err(ScreenshotterError::Ffmpeg(format!(
+            "ffmpeg failed ({status}){detail}"
+        )))
+    }
+
+    fn frame_from(&mut self, raw: OutputVideoFrame) -> std::result::Result<Frame, FrameError> {
+        let name = frame_name(&self.stem, self.index as f64 / self.fps);
+        self.index += 1;
+        match RgbImage::from_raw(raw.width, raw.height, raw.data) {
+            Some(image) => Ok(Frame {
+                name,
+                origin: None,
+                image,
+            }),
+            None => Err(FrameError {
+                name,
+                error: ScreenshotterError::Ffmpeg(format!(
+                    "frame buffer does not match {}x{} {}",
+                    raw.width, raw.height, raw.pix_fmt
+                )),
+            }),
+        }
+    }
+}
+
+impl Iterator for VideoFrames {
+    type Item = std::result::Result<Frame, FrameError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while let Some(event) = self.events.next() {
+            match event {
+                FfmpegEvent::OutputFrame(raw) => return Some(self.frame_from(raw)),
+                FfmpegEvent::Error(message)
+                | FfmpegEvent::Log(LogLevel::Error | LogLevel::Fatal, message) => {
+                    self.errors.push(message);
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+}
+
+impl Drop for VideoFrames {
+    fn drop(&mut self) {
+        // Harmless if FFmpeg has already exited; otherwise stops it so no process is leaked.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Output name for a frame taken `seconds` into the video, e.g. `talk_00h01m23s500.png`.
+/// Names sort in time order.
+fn frame_name(stem: &str, seconds: f64) -> PathBuf {
+    let millis = (seconds * 1000.0).round() as u64;
+    let (hours, rest) = (millis / 3_600_000, millis % 3_600_000);
+    let (minutes, rest) = (rest / 60_000, rest % 60_000);
+    let (secs, millis) = (rest / 1000, rest % 1000);
+    PathBuf::from(format!(
+        "{stem}_{hours:02}h{minutes:02}m{secs:02}s{millis:03}.png"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_names_encode_the_timestamp() {
+        assert_eq!(
+            frame_name("talk", 0.0),
+            PathBuf::from("talk_00h00m00s000.png")
+        );
+        assert_eq!(
+            frame_name("talk", 83.5),
+            PathBuf::from("talk_00h01m23s500.png")
+        );
+        assert_eq!(
+            frame_name("talk", 3723.25),
+            PathBuf::from("talk_01h02m03s250.png")
+        );
+    }
+
+    #[test]
+    fn frame_names_sort_in_time_order() {
+        let mut names: Vec<_> = [9.0, 61.0, 10.0, 3600.0]
+            .iter()
+            .map(|&s| frame_name("v", s))
+            .collect();
+        names.sort();
+        let expected: Vec<_> = [9.0, 10.0, 61.0, 3600.0]
+            .iter()
+            .map(|&s| frame_name("v", s))
+            .collect();
+        assert_eq!(names, expected);
+    }
+}

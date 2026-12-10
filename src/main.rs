@@ -1,11 +1,8 @@
 //! Command-line entry point. See the library crate for the frame selection logic.
 //!
-//! ## Assumptions
-//! - **Image Format**: The program processes only PNG images. It does not perform format
-//!   conversion or resizing.
-//! - **Frame Extraction**: Frames are expected to be extracted from videos using the following
-//!   FFmpeg command: `ffmpeg -i video.mp4 -vf "fps=1" output_%04d.png`. This ensures
-//!   consistent image sizes and formats, simplifying processing.
+//! The input is either a video file, decoded by FFmpeg (which must be installed) and sampled
+//! at `--fps`, or a directory of PNG frames processed in path order. Frames are compared
+//! as-is: no resizing or colour conversion beyond RGB.
 
 use std::fs;
 use std::path::PathBuf;
@@ -14,12 +11,13 @@ use clap::Parser;
 use screenshotter::frames::{DirectoryFrames, Frame, FrameError};
 use screenshotter::scan::collect_png_files;
 use screenshotter::select::{Decision, Selector};
+use screenshotter::video::VideoFrames;
 use screenshotter::{Result, ScreenshotterError};
 
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 struct Args {
-    /// Input Directory to source images from
+    /// Video file, or directory of PNG frames, to select unique frames from
     #[arg(short, long)]
     input: PathBuf,
 
@@ -31,7 +29,12 @@ struct Args {
     #[arg(short, long, default_value_t = 499.0)]
     threshold: f64,
 
-    /// Number of threads decoding frames, at least 1 (default: CPU cores)
+    /// Frames per second to sample from a video (ignored for directories)
+    #[arg(short, long, default_value_t = 1.0, value_parser = parse_fps)]
+    fps: f64,
+
+    /// Number of threads decoding PNG frames, at least 1 (default: CPU cores).
+    /// Ignored for videos, where FFmpeg manages its own threads
     #[arg(short, long, value_parser = parse_workers)]
     workers: Option<usize>,
 
@@ -49,6 +52,15 @@ fn parse_workers(value: &str) -> std::result::Result<usize, String> {
     }
 }
 
+/// Parses `--fps`, which must be a finite, positive number.
+fn parse_fps(value: &str) -> std::result::Result<f64, String> {
+    match value.parse::<f64>() {
+        Ok(fps) if fps.is_finite() && fps > 0.0 => Ok(fps),
+        Ok(_) => Err("must be a positive number".to_string()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// Counters reported at the end of a run.
 #[derive(Debug, Default)]
 struct Stats {
@@ -60,12 +72,32 @@ struct Stats {
 fn main() -> Result<()> {
     let args = Args::parse();
 
-    if !args.input.is_dir() {
+    let stats = if args.input.is_dir() {
+        run_directory(&args)?
+    } else if args.input.is_file() {
+        run_video(&args)?
+    } else {
         return Err(ScreenshotterError::InvalidInput(format!(
-            "Input directory '{}' does not exist",
+            "Input '{}' does not exist",
             args.input.display()
         )));
+    };
+
+    if stats.failed > 0 {
+        eprintln!(
+            "Warning: {} frame(s) could not be read and were skipped",
+            stats.failed
+        );
     }
+    println!(
+        "Processing complete! Saved {} unique frames to '{}'",
+        stats.kept,
+        args.output.display()
+    );
+    Ok(())
+}
+
+fn run_directory(args: &Args) -> Result<Stats> {
     fs::create_dir_all(&args.output)?;
 
     // Compare canonical forms so that `-i frames -o frames/../frames/unique` is still
@@ -95,28 +127,33 @@ fn main() -> Result<()> {
     println!("Using MSE threshold: {}", args.threshold);
 
     let frames = DirectoryFrames::new(&input_dir, paths, workers);
-    let stats = select_frames(frames, total, &args)?;
-
-    if stats.failed > 0 {
-        eprintln!(
-            "Warning: {} frame(s) could not be read and were skipped",
-            stats.failed
-        );
-    }
-    println!(
-        "Processing complete! Copied {} unique frames to '{}'",
-        stats.kept,
-        args.output.display()
-    );
-    Ok(())
+    select_frames(frames, Some(total), args)
 }
 
-/// Runs every frame through the selector in order and copies the unique ones to the
-/// output directory, at the same path relative to it as in the input directory.
-/// Unreadable frames are reported and skipped.
+fn run_video(args: &Args) -> Result<Stats> {
+    println!(
+        "Decoding '{}' with FFmpeg at {} fps",
+        args.input.display(),
+        args.fps
+    );
+    println!("Using MSE threshold: {}", args.threshold);
+
+    // Start FFmpeg before creating the output directory, so a missing FFmpeg
+    // does not leave an empty directory behind.
+    let mut frames = VideoFrames::open(&args.input, args.fps)?;
+    fs::create_dir_all(&args.output)?;
+    let stats = select_frames(&mut frames, None, args)?;
+    frames.finish()?;
+    Ok(stats)
+}
+
+/// Runs every frame through the selector in order and writes the unique ones to the
+/// output directory under each frame's name. Frames read from files are copied verbatim;
+/// frames decoded from a video are encoded as PNG. Unreadable frames are reported and
+/// skipped.
 fn select_frames(
     frames: impl Iterator<Item = std::result::Result<Frame, FrameError>>,
-    total: usize,
+    total: Option<usize>,
     args: &Args,
 ) -> Result<Stats> {
     let mut selector = Selector::new(args.threshold);
@@ -130,30 +167,43 @@ fn select_frames(
                 eprintln!("Skipping unreadable frame {err}");
             }
             Ok(frame) => {
-                if let Decision::Keep { mse } = selector.consider(frame.image) {
-                    let destination = args.output.join(&frame.name);
-                    if let Some(parent) = destination.parent() {
-                        fs::create_dir_all(parent)?;
-                    }
-                    fs::copy(&frame.origin, &destination)?;
+                if let Decision::Keep { mse } = selector.consider(&frame.image) {
+                    save(&frame, args)?;
                     stats.kept += 1;
                     if args.progress {
-                        println!("Copied: {} ({})", frame.name.display(), describe(mse));
+                        println!("Saved: {} ({})", frame.name.display(), describe(mse));
                     }
                 }
             }
         }
 
         if args.progress && stats.processed % 10 == 0 {
-            println!(
-                "Processed {}/{} frames ({:.1}%)",
-                stats.processed,
-                total,
-                stats.processed as f64 / total as f64 * 100.0
-            );
+            match total {
+                Some(total) => println!(
+                    "Processed {}/{} frames ({:.1}%)",
+                    stats.processed,
+                    total,
+                    stats.processed as f64 / total as f64 * 100.0
+                ),
+                None => println!("Processed {} frames", stats.processed),
+            }
         }
     }
     Ok(stats)
+}
+
+fn save(frame: &Frame, args: &Args) -> Result<()> {
+    let destination = args.output.join(&frame.name);
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    match &frame.origin {
+        Some(origin) => {
+            fs::copy(origin, &destination)?;
+        }
+        None => frame.image.save(&destination)?,
+    }
+    Ok(())
 }
 
 fn describe(mse: Option<f64>) -> String {
@@ -179,5 +229,13 @@ mod tests {
         let args =
             Args::try_parse_from(["screenshotter", "-i", "in", "-o", "out", "-w", "3"]).unwrap();
         assert_eq!(args.workers, Some(3));
+    }
+
+    #[test]
+    fn fps_must_be_positive_and_finite() {
+        assert_eq!(parse_fps("2.5"), Ok(2.5));
+        for bad in ["0", "-1", "inf", "NaN", "abc"] {
+            assert!(parse_fps(bad).is_err(), "{bad} should be rejected");
+        }
     }
 }

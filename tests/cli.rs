@@ -78,3 +78,72 @@ fn output_equal_to_input_is_rejected() {
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("must differ"));
 }
+
+/// Writes a lossless clip: 3 s of black, then 3 s of white, at 10 fps.
+/// Returns `None` (and the test should skip) when FFmpeg is not installed.
+fn write_black_then_white_clip(path: &Path) -> Option<()> {
+    if !ffmpeg_sidecar::command::ffmpeg_is_installed() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return None;
+    }
+    let status = Command::new("ffmpeg")
+        .args(["-v", "error", "-y"])
+        .args(["-f", "lavfi", "-i", "color=c=black:s=32x32:r=10:d=3"])
+        .args(["-f", "lavfi", "-i", "color=c=white:s=32x32:r=10:d=3"])
+        .args(["-filter_complex", "[0][1]concat=n=2:v=1", "-c:v", "ffv1"])
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    Some(())
+}
+
+#[test]
+fn a_video_is_decoded_directly_and_scene_changes_are_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("clip.mkv");
+    let Some(()) = write_black_then_white_clip(&video) else {
+        return;
+    };
+    let output = dir.path().join("out");
+
+    let result = run(&[&video, &output]);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        pngs(&output),
+        [
+            PathBuf::from("clip_00h00m00s000.png"),
+            PathBuf::from("clip_00h00m03s000.png")
+        ]
+    );
+    let first = image::open(output.join("clip_00h00m00s000.png"))
+        .unwrap()
+        .into_rgb8();
+    let second = image::open(output.join("clip_00h00m03s000.png"))
+        .unwrap()
+        .into_rgb8();
+    assert!(
+        first.pixels().all(|p| p.0.iter().all(|&c| c < 8)),
+        "first frame is black"
+    );
+    assert!(
+        second.pixels().all(|p| p.0.iter().all(|&c| c > 247)),
+        "second frame is white"
+    );
+}
+
+#[test]
+fn a_file_that_is_not_a_video_fails_with_ffmpegs_error() {
+    if !ffmpeg_sidecar::command::ffmpeg_is_installed() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let bogus = dir.path().join("notes.mp4");
+    fs::write(&bogus, b"this is not a video").unwrap();
+
+    let result = run(&[&bogus, &dir.path().join("out")]);
+    assert!(!result.status.success());
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(stderr.contains("ffmpeg failed"), "{stderr}");
+}

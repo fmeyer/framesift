@@ -41,15 +41,15 @@ impl Selector {
     /// Classifies `image`, the next frame of the sequence. The first frame is always kept;
     /// any later frame is kept when its MSE against the last kept frame is strictly greater
     /// than the threshold, or when its dimensions differ from that frame's. A kept frame
-    /// becomes the new reference.
-    pub fn consider(&mut self, image: RgbImage) -> Decision {
+    /// becomes the new reference (a copy is kept; kept frames are rare).
+    pub fn consider(&mut self, image: &RgbImage) -> Decision {
         let decision = match &self.reference {
             None => Decision::Keep { mse: None },
             Some(reference) if reference.dimensions() != image.dimensions() => {
                 Decision::Keep { mse: None }
             }
             Some(reference) => {
-                let error = mse(reference, &image);
+                let error = mse(reference, image);
                 if error > self.threshold {
                     Decision::Keep { mse: Some(error) }
                 } else {
@@ -58,7 +58,7 @@ impl Selector {
             }
         };
         if decision.is_keep() {
-            self.reference = Some(image);
+            self.reference = Some(image.clone());
         }
         decision
     }
@@ -77,7 +77,7 @@ mod tests {
         let mut selector = Selector::new(threshold);
         images
             .into_iter()
-            .map(|img| selector.consider(img).is_keep())
+            .map(|img| selector.consider(&img).is_keep())
             .collect()
     }
 
@@ -110,22 +110,22 @@ mod tests {
         // The third frame is measured against the kept first frame (MSE 0),
         // not against the skipped second one (which would give MSE 400).
         let mut selector = Selector::new(499.0);
-        selector.consider(shade(0));
-        assert_eq!(selector.consider(shade(20)), Decision::Skip { mse: 400.0 });
-        assert_eq!(selector.consider(shade(0)), Decision::Skip { mse: 0.0 });
+        selector.consider(&shade(0));
+        assert_eq!(selector.consider(&shade(20)), Decision::Skip { mse: 400.0 });
+        assert_eq!(selector.consider(&shade(0)), Decision::Skip { mse: 0.0 });
     }
 
     #[test]
     fn the_first_frame_is_always_kept() {
         let mut selector = Selector::new(f64::INFINITY);
-        assert_eq!(selector.consider(shade(0)), Decision::Keep { mse: None });
+        assert_eq!(selector.consider(&shade(0)), Decision::Keep { mse: None });
     }
 
     #[test]
     fn a_change_in_dimensions_is_kept_without_an_mse() {
         let mut selector = Selector::new(499.0);
-        selector.consider(shade(0));
-        let decision = selector.consider(RgbImage::new(3, 3));
+        selector.consider(&shade(0));
+        let decision = selector.consider(&RgbImage::new(3, 3));
         assert_eq!(decision, Decision::Keep { mse: None });
     }
 }

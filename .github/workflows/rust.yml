@@ -8,6 +8,8 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Fail, rather than skip, the video tests if the FFmpeg install did not work.
+  FRAMESIFT_REQUIRE_FFMPEG: "1"
 
 jobs:
   build:
@@ -16,6 +18,8 @@ jobs:
 
     steps:
     - uses: actions/checkout@v4
+    - name: Install FFmpeg (used by the video tests)
+      run: sudo apt-get update && sudo apt-get install -y ffmpeg
     - name: Build
       run: cargo build --verbose
     - name: Run tests

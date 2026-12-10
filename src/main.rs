@@ -1,379 +1,350 @@
-//! A robust program that iterates over a directory of PNG images, typically frames extracted from a video,
-//! and selects unique images. It employs the Mean Squared Error (MSE) algorithm to compute the
-//! difference between each image and its predecessor. The selection of unique images is based on
-//! this difference exceeding a specified threshold.
+//! Command-line entry point. See the library crate for the frame selection logic.
 //!
-//! ## Assumptions
-//! - **Image Format**: The program processes only PNG images. It does not perform format conversion
-//!   or resizing.
-//! - **Frame Extraction**: Frames are expected to be extracted from videos using the following FFmpeg
-//!   command: `ffmpeg -i video.mp4 -vf "fps=1" output_%04d.png`. This ensures consistent image sizes
-//!   and formats, simplifying processing.
-//! - **Initial Frame Comparison**: The first image is compared against a blank (white) image. This is
-//!   based on the assumption that most videos start with a black screen, and thus the initial frame
-//!   should significantly differ from a white image.
-//!
+//! The input is either a video file, decoded by FFmpeg (which must be installed) and sampled
+//! at `--fps`, or a directory of PNG frames processed in path order. Frames are compared
+//! as-is: no resizing or colour conversion beyond RGB.
+
+use std::path::PathBuf;
+use std::process::ExitCode;
 
 use clap::Parser;
-use image::{DynamicImage, RgbaImage};
-use std::error::Error;
-use std::fmt;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
-use std::thread;
-use walkdir::WalkDir;
-
-#[derive(Debug)]
-enum ScreenshotterError {
-    IoError(std::io::Error),
-    ImageError(image::ImageError),
-    WalkdirError(walkdir::Error),
-    InvalidInput(String),
-}
-
-impl fmt::Display for ScreenshotterError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ScreenshotterError::IoError(e) => write!(f, "IO error: {}", e),
-            ScreenshotterError::ImageError(e) => write!(f, "Image error: {}", e),
-            ScreenshotterError::WalkdirError(e) => write!(f, "Directory traversal error: {}", e),
-            ScreenshotterError::InvalidInput(msg) => write!(f, "Invalid input: {}", msg),
-        }
-    }
-}
-
-impl Error for ScreenshotterError {}
-
-impl From<std::io::Error> for ScreenshotterError {
-    fn from(error: std::io::Error) -> Self {
-        ScreenshotterError::IoError(error)
-    }
-}
-
-impl From<image::ImageError> for ScreenshotterError {
-    fn from(error: image::ImageError) -> Self {
-        ScreenshotterError::ImageError(error)
-    }
-}
-
-impl From<walkdir::Error> for ScreenshotterError {
-    fn from(error: walkdir::Error) -> Self {
-        ScreenshotterError::WalkdirError(error)
-    }
-}
-
-type Result<T> = std::result::Result<T, ScreenshotterError>;
+use framesift::classify;
+use framesift::fold::{FoldStats, Folder};
+use framesift::frames::{DirectoryFrames, Frame, FrameError};
+use framesift::scan::{collect_png_files, resolve_path};
+use framesift::select::{Decision, Metric, Selector};
+use framesift::video::VideoFrames;
+use framesift::{FramesiftError, Result};
 
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 struct Args {
-    /// Input Directory to source images from
+    /// Video file, or directory of PNG frames, to select unique frames from
     #[arg(short, long)]
-    input: String,
+    input: PathBuf,
 
     /// Output Directory that will contain unique images
     #[arg(short, long)]
-    output: String,
+    output: PathBuf,
 
-    /// MSE threshold for determining uniqueness
-    #[arg(short, long, default_value_t = 499.0)]
-    threshold: f64,
+    /// How frames are compared: `combined` (changed area or SSIM, robust to contrast and
+    /// noise) or `mse` (mean squared error, the original metric)
+    #[arg(short, long, value_enum, default_value_t = MetricArg::Combined)]
+    metric: MetricArg,
 
-    /// Number of worker threads (default: CPU cores)
-    #[arg(short, long)]
+    /// How different a frame must be from the last kept one to be kept. For `combined`,
+    /// 1.0 is the calibrated default and higher keeps fewer frames; for `mse` it is the MSE
+    /// (default 499)
+    #[arg(short, long, allow_negative_numbers = true)]
+    threshold: Option<f64>,
+
+    /// Frames per second to sample from a video, up to 1000 (ignored for directories)
+    #[arg(short, long, default_value_t = 1.0, value_parser = parse_fps)]
+    fps: f64,
+
+    /// Number of threads decoding PNG frames, at least 1 (default: CPU cores).
+    /// Ignored for videos, where FFmpeg manages its own threads
+    #[arg(short, long, value_parser = parse_workers)]
     workers: Option<usize>,
+
+    /// Keep only frames that look drawn (diagrams, slides, screen captures) rather than
+    /// filmed; other frames are skipped before comparison
+    #[arg(long)]
+    only_diagrams: bool,
+
+    /// Fold the kept frames of a slide that animates step by step into one looping GIF;
+    /// frames that start nothing are saved as single images
+    #[arg(long)]
+    gif: bool,
 
     /// Show progress information
     #[arg(short, long)]
     progress: bool,
 }
 
-struct WorkItem {
-    prev_path: PathBuf,
-    curr_path: PathBuf,
-    index: usize,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum MetricArg {
+    Combined,
+    Mse,
 }
 
-struct ProcessingResult {
-    index: usize,
-    curr_path: PathBuf,
-    mse_value: f64,
-    should_copy: bool,
-}
-
-fn main() -> Result<()> {
-    let args = Args::parse();
-
-    // Validate input directory
-    let input_dir = Path::new(&args.input);
-    if !input_dir.exists() {
-        return Err(ScreenshotterError::InvalidInput(format!(
-            "Input directory '{}' does not exist",
-            args.input
-        )));
-    }
-
-    let output_dir = Path::new(&args.output);
-
-    // Create output directory
-    fs::create_dir_all(output_dir)?;
-
-    println!("Scanning for PNG files in '{}'...", args.input);
-    let image_paths = collect_png_files(input_dir)?;
-
-    if image_paths.is_empty() {
-        return Err(ScreenshotterError::InvalidInput(
-            "No PNG files found in input directory".to_string(),
-        ));
-    }
-
-    println!("Found {} PNG files", image_paths.len());
-
-    if image_paths.len() < 2 {
-        println!("Need at least 2 images for comparison");
-        return Ok(());
-    }
-
-    // Determine number of worker threads
-    let num_workers = args.workers.unwrap_or_else(|| {
-        std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
-    });
-
-    println!("Processing with {} worker threads", num_workers);
-    println!("Using MSE threshold: {}", args.threshold);
-
-    // Process images
-    let results = process_images(&image_paths, args.threshold, num_workers, args.progress)?;
-
-    // Copy unique frames
-    let mut copied_count = 0;
-    for result in results {
-        if result.should_copy {
-            let output_path = output_dir.join(result.curr_path.file_name().unwrap());
-            fs::copy(&result.curr_path, &output_path)?;
-            copied_count += 1;
-
-            if args.progress {
-                println!(
-                    "Copied: {} (MSE: {:.2})",
-                    result.curr_path.file_name().unwrap().to_string_lossy(),
-                    result.mse_value
-                );
-            }
+impl Args {
+    fn metric(&self) -> Metric {
+        match self.metric {
+            MetricArg::Combined => Metric::Combined,
+            MetricArg::Mse => Metric::Mse,
         }
     }
 
-    println!(
-        "Processing complete! Copied {} unique frames to '{}'",
-        copied_count, args.output
-    );
+    fn threshold(&self) -> f64 {
+        self.threshold
+            .unwrap_or_else(|| self.metric().default_threshold())
+    }
+
+    fn describe_metric(&self) -> String {
+        let name = match self.metric {
+            MetricArg::Combined => "combined (changed area or SSIM)",
+            MetricArg::Mse => "MSE",
+        };
+        format!("Using {name} metric, threshold {}", self.threshold())
+    }
+}
+
+/// Parses `--workers`, rejecting zero: with no workers nothing would ever be processed.
+fn parse_workers(value: &str) -> std::result::Result<usize, String> {
+    match value.parse::<usize>() {
+        Ok(0) => Err("must be at least 1".to_string()),
+        Ok(n) => Ok(n),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Highest `--fps`: output names have millisecond resolution, so faster sampling would give
+/// two frames the same name and one would overwrite the other.
+const MAX_FPS: f64 = 1000.0;
+
+/// Parses `--fps`, which must be positive and at most [`MAX_FPS`].
+fn parse_fps(value: &str) -> std::result::Result<f64, String> {
+    match value.parse::<f64>() {
+        Ok(fps) if fps > 0.0 && fps <= MAX_FPS => Ok(fps),
+        Ok(_) => Err(format!("must be greater than 0 and at most {MAX_FPS}")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Counters reported at the end of a run.
+#[derive(Debug, Default)]
+struct Stats {
+    processed: usize,
+    kept: usize,
+    failed: usize,
+    not_diagrams: usize,
+    /// Set when `--gif` folded the kept frames.
+    folded: Option<FoldStats>,
+}
+
+fn main() -> ExitCode {
+    let args = Args::parse();
+    match run(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("Error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(args: &Args) -> Result<()> {
+    let stats = if args.input.is_dir() {
+        run_directory(args)?
+    } else if args.input.is_file() {
+        run_video(args)?
+    } else {
+        return Err(FramesiftError::InvalidInput(format!(
+            "Input '{}' does not exist",
+            args.input.display()
+        )));
+    };
+
+    if stats.not_diagrams > 0 {
+        println!(
+            "Skipped {} frame(s) that do not look like diagrams",
+            stats.not_diagrams
+        );
+    }
+    if stats.failed > 0 {
+        eprintln!(
+            "Warning: {} frame(s) could not be read and were skipped",
+            stats.failed
+        );
+    }
+    match stats.folded {
+        Some(folded) => println!(
+            "Processing complete! Kept {} unique frames in '{}': {} GIF(s) holding {} frames, \
+             {} single image(s)",
+            stats.kept,
+            args.output.display(),
+            folded.gifs,
+            folded.frames_in_gifs,
+            folded.pngs
+        ),
+        None => println!(
+            "Processing complete! Saved {} unique frames to '{}'",
+            stats.kept,
+            args.output.display()
+        ),
+    }
     Ok(())
 }
 
-fn collect_png_files(input_dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut image_paths = Vec::new();
-
-    for entry in WalkDir::new(input_dir) {
-        let entry = entry?;
-        if let Some(extension) = entry.path().extension() {
-            if extension.to_string_lossy().to_lowercase() == "png" {
-                image_paths.push(entry.into_path());
-            }
-        }
+fn run_directory(args: &Args) -> Result<Stats> {
+    // Compare canonical forms so that `-i frames -o frames/../frames/unique` is still
+    // recognised as nested. The output directory is only created when a frame is saved.
+    let input_dir = args.input.canonicalize()?;
+    let output_dir = resolve_path(&args.output)?;
+    if input_dir == output_dir {
+        return Err(FramesiftError::InvalidInput(
+            "Output directory must differ from the input directory".to_string(),
+        ));
     }
 
-    // Sort paths to ensure chronological processing
-    image_paths.sort();
-    Ok(image_paths)
+    println!("Scanning for PNG files in '{}'...", args.input.display());
+    let paths = collect_png_files(&input_dir, Some(&output_dir))?;
+    if paths.is_empty() {
+        return Err(FramesiftError::InvalidInput(
+            "No PNG files found in input directory".to_string(),
+        ));
+    }
+    let total = paths.len();
+    println!("Found {total} PNG files");
+
+    let workers = args.workers.unwrap_or_else(|| {
+        std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+    });
+    println!("Decoding with {workers} worker threads");
+    println!("{}", args.describe_metric());
+
+    let frames = DirectoryFrames::new(&input_dir, paths, workers);
+    select_frames(frames, Some(total), args)
 }
 
-fn process_images(
-    image_paths: &[PathBuf],
-    threshold: f64,
-    num_workers: usize,
-    show_progress: bool,
-) -> Result<Vec<ProcessingResult>> {
-    let (work_sender, work_receiver) = mpsc::channel::<WorkItem>();
-    let (result_sender, result_receiver) = mpsc::channel::<ProcessingResult>();
+fn run_video(args: &Args) -> Result<Stats> {
+    println!(
+        "Decoding '{}' with FFmpeg at {} fps",
+        args.input.display(),
+        args.fps
+    );
+    println!("{}", args.describe_metric());
 
-    let work_receiver = Arc::new(Mutex::new(work_receiver));
-    let total_pairs = image_paths.len() - 1;
-
-    // Start worker threads
-    let mut handles = Vec::new();
-    for worker_id in 0..num_workers {
-        let work_receiver = Arc::clone(&work_receiver);
-        let result_sender = result_sender.clone();
-
-        let handle = thread::spawn(move || {
-            worker_thread(worker_id, work_receiver, result_sender, threshold);
-        });
-        handles.push(handle);
-    }
-
-    // Send work items
-    for i in 0..image_paths.len() - 1 {
-        let work_item = WorkItem {
-            prev_path: image_paths[i].clone(),
-            curr_path: image_paths[i + 1].clone(),
-            index: i,
-        };
-        work_sender.send(work_item).unwrap();
-    }
-
-    // Close work channel
-    drop(work_sender);
-
-    // Collect results
-    let mut results = Vec::with_capacity(total_pairs);
-    let mut processed = 0;
-
-    for result in result_receiver {
-        results.push(result);
-        processed += 1;
-
-        if show_progress && processed % 10 == 0 {
-            println!(
-                "Processed {}/{} pairs ({:.1}%)",
-                processed,
-                total_pairs,
-                (processed as f64 / total_pairs as f64) * 100.0
-            );
-        }
-
-        if processed == total_pairs {
-            break;
-        }
-    }
-
-    // Wait for all workers to complete
-    for handle in handles {
-        handle.join().unwrap();
-    }
-
-    // Sort results by index to maintain order
-    results.sort_by_key(|r| r.index);
-
-    if show_progress {
-        println!(
-            "Processing complete: {}/{} pairs processed",
-            processed, total_pairs
+    // The output directory is only created when a frame is saved, so an unreadable
+    // video does not leave an empty directory behind.
+    let mut frames = VideoFrames::open(&args.input, args.fps)?;
+    let stats = select_frames(&mut frames, None, args)?;
+    let completion = frames.finish()?;
+    if let (Some(missing), Some(reported)) = (completion.missing_seconds(), completion.reported) {
+        eprintln!(
+            "Warning: frames stopped at {} but the video reports a length of {} \
+             ({} missing); the file may be incomplete or damaged",
+            clock(completion.decoded),
+            clock(reported),
+            clock(missing)
         );
     }
-
-    Ok(results)
+    Ok(stats)
 }
 
-fn worker_thread(
-    _worker_id: usize,
-    work_receiver: Arc<Mutex<Receiver<WorkItem>>>,
-    result_sender: Sender<ProcessingResult>,
-    threshold: f64,
-) {
-    loop {
-        let work_item = {
-            let receiver = work_receiver.lock().unwrap();
-            receiver.recv()
-        };
+/// Runs every frame through the selector in order and writes the unique ones to the
+/// output directory under each frame's name. Frames read from files are copied verbatim;
+/// frames decoded from a video are encoded as PNG. Unreadable frames are reported and
+/// skipped.
+fn select_frames(
+    frames: impl Iterator<Item = std::result::Result<Frame, FrameError>>,
+    total: Option<usize>,
+    args: &Args,
+) -> Result<Stats> {
+    let mut selector = Selector::new(args.metric(), args.threshold());
+    let mut stats = Stats::default();
+    let mut folder = args.gif.then(|| Folder::new(&args.output));
 
-        match work_item {
-            Ok(item) => {
-                match process_image_pair(&item, threshold) {
-                    Ok(result) => {
-                        if result_sender.send(result).is_err() {
-                            break; // Main thread has dropped the receiver
-                        }
+    for frame in frames {
+        stats.processed += 1;
+        match frame {
+            Err(err) => {
+                stats.failed += 1;
+                eprintln!("Skipping unreadable frame {err}");
+            }
+            Ok(frame) if args.only_diagrams && !classify::score(&frame.image).is_diagram() => {
+                stats.not_diagrams += 1;
+            }
+            Ok(frame) => {
+                if let Decision::Keep { score } = selector.consider(&frame.image) {
+                    stats.kept += 1;
+                    if args.progress {
+                        println!("Kept: {} ({})", frame.name.display(), describe(score));
                     }
-                    Err(e) => {
-                        eprintln!(
-                            "Error processing pair {:?} -> {:?}: {}",
-                            item.prev_path, item.curr_path, e
-                        );
-                        // Continue processing other pairs
+                    match folder.as_mut() {
+                        Some(folder) => folder.keep(frame)?,
+                        None => frame.save(&args.output)?,
                     }
                 }
             }
-            Err(_) => break, // No more work
+        }
+
+        if args.progress && stats.processed % 10 == 0 {
+            match total {
+                Some(total) => println!(
+                    "Processed {}/{} frames ({:.1}%)",
+                    stats.processed,
+                    total,
+                    stats.processed as f64 / total as f64 * 100.0
+                ),
+                None => println!("Processed {} frames", stats.processed),
+            }
         }
     }
+    if let Some(folder) = folder {
+        stats.folded = Some(folder.finish()?);
+    }
+    Ok(stats)
 }
 
-fn process_image_pair(item: &WorkItem, threshold: f64) -> Result<ProcessingResult> {
-    let prev_img = load_and_validate_image(&item.prev_path)?;
-    let curr_img = load_and_validate_image(&item.curr_path)?;
+/// Formats seconds as `H:MM:SS`.
+fn clock(seconds: f64) -> String {
+    let total = seconds.round() as u64;
+    format!("{}:{:02}:{:02}", total / 3600, total / 60 % 60, total % 60)
+}
 
-    // Convert to RGBA for consistent processing
-    let prev_rgba = prev_img.to_rgba8();
-    let curr_rgba = curr_img.to_rgba8();
+fn describe(score: Option<f64>) -> String {
+    match score {
+        Some(value) => format!("score: {value:.2}"),
+        None => "first frame or dimensions changed".to_string(),
+    }
+}
 
-    // Ensure images have the same dimensions
-    if prev_rgba.dimensions() != curr_rgba.dimensions() {
-        return Err(ScreenshotterError::InvalidInput(format!(
-            "Image dimensions mismatch: {:?} vs {:?}",
-            prev_rgba.dimensions(),
-            curr_rgba.dimensions()
-        )));
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_workers_is_rejected() {
+        let err =
+            Args::try_parse_from(["framesift", "-i", "in", "-o", "out", "-w", "0"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
     }
 
-    let mse_value = mse(&prev_rgba, &curr_rgba);
-    let should_copy = mse_value > threshold;
-
-    Ok(ProcessingResult {
-        index: item.index,
-        curr_path: item.curr_path.clone(),
-        mse_value,
-        should_copy,
-    })
-}
-
-fn load_and_validate_image(path: &Path) -> Result<DynamicImage> {
-    let img = image::open(path)?;
-
-    // Basic validation
-    if img.width() == 0 || img.height() == 0 {
-        return Err(ScreenshotterError::InvalidInput(format!(
-            "Invalid image dimensions: {}x{}",
-            img.width(),
-            img.height()
-        )));
+    #[test]
+    fn positive_workers_are_accepted() {
+        let args = Args::try_parse_from(["framesift", "-i", "in", "-o", "out", "-w", "3"]).unwrap();
+        assert_eq!(args.workers, Some(3));
     }
 
-    Ok(img)
-}
+    #[test]
+    fn clock_formats_hours_minutes_seconds() {
+        assert_eq!(clock(0.0), "0:00:00");
+        assert_eq!(clock(1795.6), "0:29:56");
+        assert_eq!(clock(3619.6), "1:00:20");
+    }
 
-/// Calculates the Mean Squared Error (MSE) between two images.
-///
-/// The MSE is computed by averaging the squared intensity differences of corresponding pixels
-/// between the two images. A lower MSE value indicates higher similarity between the images.
-///
-/// # Limitations:
-/// - **Perceptual Similarity**: The MSE metric may not always align with human perception of
-///   image similarity. For instance, two images with minor but widespread differences might
-///   result in a high MSE, even though they appear similar to the human eye.
-/// - **False Positives During Transitions**: In scenarios like fade-in and fade-out effects in videos,
-///   the gradual change in pixel intensities can lead to high MSE values. This can trigger false positives
-///   in detecting image uniqueness, as the content of the image might not be significantly different.
-/// - **Pixel Intensity Distance**: A large Euclidean distance between pixel intensities does not
-///   necessarily imply a substantial difference in the image content. Variations in lighting,
-///   color grading, or compression artifacts can affect MSE without major content changes.
-fn mse(lhs: &RgbaImage, rhs: &RgbaImage) -> f64 {
-    let num_pixels = (lhs.width() * lhs.height()) as f64;
+    #[test]
+    fn fps_must_be_positive_and_at_most_1000() {
+        assert_eq!(parse_fps("2.5"), Ok(2.5));
+        assert_eq!(parse_fps("1000"), Ok(1000.0));
+        for bad in ["0", "-1", "1000.5", "inf", "NaN", "abc"] {
+            assert!(parse_fps(bad).is_err(), "{bad} should be rejected");
+        }
+    }
 
-    let sum: f64 = lhs
-        .pixels()
-        .zip(rhs.pixels())
-        .map(|(p1, p2)| {
-            let r_diff = p2[0] as f64 - p1[0] as f64;
-            let g_diff = p2[1] as f64 - p1[1] as f64;
-            let b_diff = p2[2] as f64 - p1[2] as f64;
-
-            (r_diff * r_diff + g_diff * g_diff + b_diff * b_diff) / 3.0
-        })
-        .sum();
-
-    sum / num_pixels
+    #[test]
+    fn the_threshold_default_depends_on_the_metric() {
+        let parse = |extra: &[&str]| {
+            let mut argv = vec!["framesift", "-i", "in", "-o", "out"];
+            argv.extend_from_slice(extra);
+            Args::try_parse_from(argv).unwrap()
+        };
+        assert_eq!(parse(&[]).metric(), Metric::Combined);
+        assert_eq!(parse(&[]).threshold(), 1.0);
+        assert_eq!(parse(&["--metric", "mse"]).threshold(), 499.0);
+        assert_eq!(parse(&["--metric", "mse", "-t", "30"]).threshold(), 30.0);
+        assert_eq!(parse(&["-t", "-1"]).threshold(), -1.0);
+    }
 }

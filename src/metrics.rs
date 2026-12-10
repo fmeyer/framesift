@@ -1,6 +1,6 @@
 //! Image difference metrics.
 
-use image::RgbImage;
+use image::{GrayImage, Luma, RgbImage};
 
 /// Calculates the Mean Squared Error (MSE) between two images of equal size.
 ///
@@ -49,6 +49,74 @@ pub fn mse(lhs: &RgbImage, rhs: &RgbImage) -> f64 {
         .sum();
 
     sum as f64 / lhs.len() as f64
+}
+
+/// Side of the square window SSIM is computed over.
+const SSIM_WINDOW: u32 = 7;
+
+/// Grey-scale conversion as Pillow does it (ITU-R 601-2 luma, rounded integer arithmetic),
+/// so that SSIM values match those the thresholds were calibrated with.
+pub fn to_gray(image: &RgbImage) -> GrayImage {
+    GrayImage::from_fn(image.width(), image.height(), |x, y| {
+        let [r, g, b] = image.get_pixel(x, y).0;
+        let luma =
+            (u32::from(r) * 19595 + u32::from(g) * 38470 + u32::from(b) * 7471 + 0x8000) >> 16;
+        Luma([luma as u8])
+    })
+}
+
+/// Mean structural similarity (SSIM) of two grey images of equal size: 1.0 for identical
+/// images, lower as luminance, contrast and structure diverge.
+///
+/// Matches `skimage.metrics.structural_similarity(a, b, data_range=255)` with its defaults:
+/// a 7x7 uniform window, sample covariance, K1 = 0.01, K2 = 0.03, averaged over the windows
+/// that lie fully inside the image. Images smaller than the window compare as 1.0 when
+/// equal and 0.0 otherwise.
+pub fn ssim(a: &GrayImage, b: &GrayImage) -> f64 {
+    debug_assert_eq!(a.dimensions(), b.dimensions());
+    let (w, h) = a.dimensions();
+    if w < SSIM_WINDOW || h < SSIM_WINDOW {
+        return if a == b { 1.0 } else { 0.0 };
+    }
+
+    // Summed-area tables of a, b, a^2, b^2 and ab, with a leading zero row and column, so
+    // every window sum costs four lookups. Values stay exact in f64 for any real image.
+    let stride = w as usize + 1;
+    let mut table = vec![[0f64; 5]; stride * (h as usize + 1)];
+    for y in 0..h as usize {
+        let mut row = [0f64; 5];
+        for x in 0..w as usize {
+            let p = f64::from(a.get_pixel(x as u32, y as u32)[0]);
+            let q = f64::from(b.get_pixel(x as u32, y as u32)[0]);
+            for (acc, v) in row.iter_mut().zip([p, q, p * p, q * q, p * q]) {
+                *acc += v;
+            }
+            let above = table[y * stride + x + 1];
+            table[(y + 1) * stride + x + 1] = std::array::from_fn(|i| row[i] + above[i]);
+        }
+    }
+
+    let n = f64::from(SSIM_WINDOW * SSIM_WINDOW);
+    let cov_norm = n / (n - 1.0);
+    let c1 = (0.01 * 255.0f64).powi(2);
+    let c2 = (0.03 * 255.0f64).powi(2);
+    let k = SSIM_WINDOW as usize;
+    let (mut total, mut windows) = (0.0, 0usize);
+    for y in 0..=(h as usize - k) {
+        for x in 0..=(w as usize - k) {
+            let at = |row: usize, col: usize| table[row * stride + col];
+            let (br, tr, bl, tl) = (at(y + k, x + k), at(y, x + k), at(y + k, x), at(y, x));
+            let mean = |i: usize| (br[i] - tr[i] - bl[i] + tl[i]) / n;
+            let (ux, uy) = (mean(0), mean(1));
+            let vx = cov_norm * (mean(2) - ux * ux);
+            let vy = cov_norm * (mean(3) - uy * uy);
+            let vxy = cov_norm * (mean(4) - ux * uy);
+            total += ((2.0 * ux * uy + c1) * (2.0 * vxy + c2))
+                / ((ux * ux + uy * uy + c1) * (vx + vy + c2));
+            windows += 1;
+        }
+    }
+    total / windows as f64
 }
 
 #[cfg(test)]
@@ -115,5 +183,58 @@ mod tests {
         let black = RgbImage::from_pixel(1000, 1000, Rgb([0, 0, 0]));
         let white = RgbImage::from_pixel(1000, 1000, Rgb([255, 255, 255]));
         assert_eq!(mse(&black, &white), 65025.0);
+    }
+
+    /// The pattern used to compute the scikit-image reference values below.
+    fn pattern() -> GrayImage {
+        GrayImage::from_fn(40, 30, |x, y| Luma([((x * 7 + y * 13) % 256) as u8]))
+    }
+
+    fn assert_close(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+    }
+
+    // Expected values from skimage.metrics.structural_similarity(a, b, data_range=255).
+    #[test]
+    fn ssim_matches_scikit_image() {
+        let a = pattern();
+        let mut block = a.clone();
+        for y in 5..15 {
+            for x in 5..15 {
+                block.put_pixel(x, y, Luma([255]));
+            }
+        }
+        let shift = GrayImage::from_fn(40, 30, |x, y| {
+            Luma([a.get_pixel(x, y)[0].saturating_add(20)])
+        });
+        let flat = |v| GrayImage::from_pixel(40, 30, Luma([v]));
+
+        assert_close(ssim(&a, &block), 0.888107269206);
+        assert_close(ssim(&a, &shift), 0.985037255540);
+        assert_close(ssim(&flat(128), &flat(148)), 0.989554636465);
+        assert_close(ssim(&a, &a), 1.0);
+    }
+
+    #[test]
+    fn ssim_of_images_smaller_than_the_window() {
+        let tiny = GrayImage::from_pixel(3, 3, Luma([10]));
+        assert_eq!(ssim(&tiny, &tiny), 1.0);
+        assert_eq!(ssim(&tiny, &GrayImage::new(3, 3)), 0.0);
+    }
+
+    // Expected values from Pillow's Image.convert("L").
+    #[test]
+    fn grey_conversion_matches_pillow() {
+        let cases = [
+            ([255, 0, 0], 76),
+            ([0, 255, 0], 150),
+            ([0, 0, 255], 29),
+            ([180, 220, 250], 211),
+            ([17, 99, 201], 86),
+        ];
+        for (rgb, expected) in cases {
+            let grey = to_gray(&RgbImage::from_pixel(1, 1, Rgb(rgb)));
+            assert_eq!(grey.get_pixel(0, 0)[0], expected, "{rgb:?}");
+        }
     }
 }

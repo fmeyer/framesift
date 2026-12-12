@@ -277,6 +277,92 @@ fn a_truncated_video_is_processed_with_a_warning() {
     );
 }
 
+/// Runs framesift with `-i -`, writing `bytes` into its standard input through a pipe, as
+/// `yt-dlp -o - URL | framesift -i -` would.
+fn run_piped(bytes: Vec<u8>, output: &Path) -> Output {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_framesift"))
+        .args(["-i", "-", "-o"])
+        .arg(output)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    // Write from another thread: framesift reads while the bytes are still arriving.
+    // A write error means framesift stopped reading early; its exit status reports why.
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(&bytes);
+    });
+    let result = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    result
+}
+
+#[test]
+fn a_video_piped_into_stdin_is_decoded() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("clip.mkv");
+    let Some(()) = write_black_then_white_clip(&video) else {
+        return;
+    };
+    let output = dir.path().join("out");
+
+    let result = run_piped(fs::read(&video).unwrap(), &output);
+    assert!(result.status.success(), "{result:?}");
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(stdout.contains("Decoding standard input"), "{stdout}");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!stderr.contains("Warning"), "{stderr}");
+    assert_eq!(
+        pngs(&output),
+        [
+            PathBuf::from("stdin_00h00m00s000.png"),
+            PathBuf::from("stdin_00h00m03s000.png")
+        ]
+    );
+}
+
+#[test]
+fn a_piped_video_that_stops_early_keeps_its_frames_with_a_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("clip.mkv");
+    let Some(()) = write_black_then_white_clip(&video) else {
+        return;
+    };
+    // A download that fails halfway: the stream simply ends.
+    let mut bytes = fs::read(&video).unwrap();
+    bytes.truncate(bytes.len() / 2);
+    let output = dir.path().join("out");
+
+    let result = run_piped(bytes, &output);
+    assert!(result.status.success(), "{result:?}");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        stderr.contains("but the video reports a length of 0:00:06"),
+        "{stderr}"
+    );
+    assert_eq!(pngs(&output), [PathBuf::from("stdin_00h00m00s000.png")]);
+}
+
+#[test]
+fn an_empty_pipe_fails_without_creating_output() {
+    if !ffmpeg_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("out");
+
+    let result = run_piped(Vec::new(), &output);
+    assert!(!result.status.success(), "{result:?}");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(stderr.contains("ffmpeg failed"), "{stderr}");
+    assert!(!output.exists());
+}
+
 #[test]
 fn a_complete_video_has_no_warning() {
     let dir = tempfile::tempdir().unwrap();

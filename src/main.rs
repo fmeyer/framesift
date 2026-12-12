@@ -1,10 +1,12 @@
 //! Command-line entry point. See the library crate for the frame selection logic.
 //!
-//! The input is either a video file, decoded by FFmpeg (which must be installed) and sampled
-//! at `--fps`, or a directory of PNG frames processed in path order. Frames are compared
+//! The input is either a video, decoded by FFmpeg (which must be installed) and sampled
+//! at `--fps`, or a directory of PNG frames processed in path order. A video is read from a
+//! file, or from standard input when the input is `-`, so a download can be piped in. Frames are compared
 //! as-is: no resizing or colour conversion beyond RGB.
 
-use std::path::PathBuf;
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Parser;
@@ -19,7 +21,8 @@ use framesift::{FramesiftError, Result};
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 struct Args {
-    /// Video file, or directory of PNG frames, to select unique frames from
+    /// Video file, directory of PNG frames, or `-` to read a video from standard input
+    /// (e.g. `yt-dlp -o - URL | framesift -i -`), to select unique frames from
     #[arg(short, long)]
     input: PathBuf,
 
@@ -135,10 +138,12 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &Args) -> Result<()> {
-    let stats = if args.input.is_dir() {
+    let stats = if args.input == Path::new(STDIN_INPUT) {
+        run_video(args, VideoInput::Stdin)?
+    } else if args.input.is_dir() {
         run_directory(args)?
     } else if args.input.is_file() {
-        run_video(args)?
+        run_video(args, VideoInput::File(&args.input))?
     } else {
         return Err(FramesiftError::InvalidInput(format!(
             "Input '{}' does not exist",
@@ -208,17 +213,39 @@ fn run_directory(args: &Args) -> Result<Stats> {
     select_frames(frames, Some(total), args)
 }
 
-fn run_video(args: &Args) -> Result<Stats> {
-    println!(
-        "Decoding '{}' with FFmpeg at {} fps",
-        args.input.display(),
-        args.fps
-    );
+/// The `--input` value that reads a video from standard input.
+const STDIN_INPUT: &str = "-";
+
+/// Where a video comes from.
+enum VideoInput<'a> {
+    File(&'a Path),
+    Stdin,
+}
+
+fn run_video(args: &Args, input: VideoInput<'_>) -> Result<Stats> {
+    let source = match input {
+        VideoInput::File(path) => format!("'{}'", path.display()),
+        VideoInput::Stdin => {
+            // FFmpeg would wait for a video to be typed in; there is nothing to wait for.
+            if std::io::stdin().is_terminal() {
+                return Err(FramesiftError::InvalidInput(
+                    "'-i -' reads a video from standard input, but nothing is piped in; \
+                     try e.g. `yt-dlp -f bv -o - URL | framesift -i -`"
+                        .to_string(),
+                ));
+            }
+            "standard input".to_string()
+        }
+    };
+    println!("Decoding {source} with FFmpeg at {} fps", args.fps);
     println!("{}", args.describe_metric());
 
     // The output directory is only created when a frame is saved, so an unreadable
     // video does not leave an empty directory behind.
-    let mut frames = VideoFrames::open(&args.input, args.fps)?;
+    let mut frames = match input {
+        VideoInput::File(path) => VideoFrames::open(path, args.fps)?,
+        VideoInput::Stdin => VideoFrames::open_stdin(args.fps)?,
+    };
     let stats = select_frames(&mut frames, None, args)?;
     let completion = frames.finish()?;
     if let (Some(missing), Some(reported)) = (completion.missing_seconds(), completion.reported) {

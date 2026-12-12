@@ -60,7 +60,8 @@ framesift --input <video-or-directory> --output <directory> [options]
 ```
 
 ### Options
-- `--input, -i`: a video file, or a directory of PNG frames
+- `--input, -i`: a video file, a directory of PNG frames, or `-` to read a video from standard
+  input (see [Straight from a Download](#straight-from-a-download))
 - `--output, -o`: directory for the unique frames (created if missing; must differ from the
   input directory)
 - `--metric, -m`: `combined` (default) or `mse` (see [Choosing the Metric](#choosing-the-metric))
@@ -82,6 +83,9 @@ framesift -i talk.mp4 -o slides
 # Sample twice per second, with progress
 framesift -i talk.mp4 -o slides -f 2 -p
 
+# While it downloads, keeping a copy
+yt-dlp -f "bv*[height<=1080]" -o - "<url>" | tee talk.webm | framesift -i - -o slides
+
 # From frames you extracted yourself
 ffmpeg -i talk.mp4 -vf "fps=1" frames/frame_%04d.png
 framesift -i frames -o slides -t 1.5
@@ -91,6 +95,8 @@ framesift -i frames -o slides -t 1.5
 - **Video input**: frames are written as `<video-name>_HHhMMmSSsmmm.png`, the position in the
   video, e.g. `talk_00h12m30s000.png`. Names sort in time order. Partial-download suffixes
   (`.part`, `.ytdl`) and yt-dlp format codes (`.f401`) are dropped from the video name.
+  A video read from standard input has no name, so its frames are named
+  `stdin_HHhMMmSSsmmm.png`.
 - **Directory input**: kept files are copied unchanged, at the same relative path as in the
   input directory (so `a/x.png` and `b/x.png` stay separate). If the output directory is
   inside the input directory, it is skipped when scanning.
@@ -103,6 +109,27 @@ Kept: talk_00h00m00s000.png (first frame or dimensions changed)
 Kept: talk_00h00m03s000.png (score: 14.93)
 Processing complete! Saved 2 unique frames to 'slides'
 ```
+
+## Straight from a Download
+
+With `-i -`, framesift reads the video from standard input, so frames are selected while the
+video is still downloading. `tee` keeps a copy on disk at the same time:
+
+```bash
+yt-dlp -f "bv*[height<=1080]" -o - "<url>" | tee talk.webm | framesift -i - -o slides --only-diagrams
+```
+
+- **Choose a single video-only format.** yt-dlp cannot merge separate video and audio
+  streams while writing to a pipe, and framesift ignores audio anyway. `bv` is the best
+  video-only format; capping the height speeds up the download and decoding without
+  changing which frames are selected, since frames are compared as 480-pixel thumbnails.
+  Saved frames have the downloaded resolution.
+- **Decoding usually keeps up with the download**, so the run ends a few seconds after it.
+- **If the download fails**, the frames selected so far are kept and the run ends with the
+  same warning as for a partial file: `frames stopped at 0:08:41 but the video reports a
+  length of 0:37:25`.
+- **If framesift fails first** (for example, FFmpeg is missing), yt-dlp stops with
+  `Broken pipe`; framesift's own error message says why.
 
 ## Diagrams Only
 

@@ -2,6 +2,8 @@
 //!
 //! FFmpeg is run as an external program (found on `PATH`, or next to the framesift
 //! binary) and streams raw RGB frames over a pipe, so no intermediate PNG files are written.
+//! The video comes from a file or, for a download still in progress, from framesift's
+//! standard input.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -55,6 +57,18 @@ impl Completion {
 impl VideoFrames {
     /// Starts FFmpeg on `path`, sampling `fps` frames per second of video.
     pub fn open(path: &Path, fps: f64) -> Result<Self> {
+        Self::start(file_url(path)?, output_stem(path), fps, false)
+    }
+
+    /// Starts FFmpeg on a video piped into framesift's standard input, such as
+    /// `yt-dlp -o - URL`, sampling `fps` frames per second. FFmpeg reads the pipe directly,
+    /// so frames are selected while the video is still arriving. Frames are named after
+    /// [`STDIN_STEM`].
+    pub fn open_stdin(fps: f64) -> Result<Self> {
+        Self::start(OsString::from("pipe:0"), STDIN_STEM.to_string(), fps, true)
+    }
+
+    fn start(input: OsString, stem: String, fps: f64, from_stdin: bool) -> Result<Self> {
         if !ffmpeg_is_installed() {
             return Err(FramesiftError::Ffmpeg(
                 "ffmpeg was not found on PATH or next to the framesift binary; \
@@ -65,11 +79,14 @@ impl VideoFrames {
 
         let mut child = FfmpegCommand::new()
             .hide_banner()
-            .input(file_url(path)?)
+            .input(input)
             .args(["-an", "-sn", "-dn"])
             .filter(format!("fps={fps}"))
             .rawvideo()
             .spawn()?;
+        if from_stdin {
+            forward_stdin(&mut child)?;
+        }
         let events = child
             .iter()
             .map_err(|e| FramesiftError::Ffmpeg(e.to_string()))?;
@@ -77,7 +94,7 @@ impl VideoFrames {
         Ok(Self {
             child,
             events,
-            stem: output_stem(path),
+            stem,
             fps,
             index: 0,
             errors: RecentErrors::default(),
@@ -192,6 +209,25 @@ fn file_url(path: &Path) -> Result<OsString> {
     url.push(std::path::absolute(path)?);
     Ok(url)
 }
+
+/// Copies framesift's standard input into FFmpeg's on a background thread.
+///
+/// ffmpeg-sidecar always gives FFmpeg a pipe for its standard input, so it cannot simply
+/// inherit ours. FFmpeg sees the end of the video when our input ends and the pipe closes.
+/// If FFmpeg exits first, the copy fails on the closed pipe and the thread ends; the
+/// thread is never joined, so a writer upstream that is still sending cannot hold up exit.
+fn forward_stdin(child: &mut FfmpegChild) -> Result<()> {
+    let mut ffmpeg_stdin = child
+        .take_stdin()
+        .ok_or_else(|| FramesiftError::Ffmpeg("ffmpeg's standard input is not a pipe".into()))?;
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut ffmpeg_stdin);
+    });
+    Ok(())
+}
+
+/// Prefix of frame names for a video read from standard input, which has no file name.
+pub const STDIN_STEM: &str = "stdin";
 
 /// Extensions of files that are still being downloaded.
 const PARTIAL_EXTENSIONS: [&str; 4] = ["part", "ytdl", "tmp", "temp"];

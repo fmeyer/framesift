@@ -24,7 +24,7 @@ struct Args {
     input: PathBuf,
 
     /// Output Directory that will contain unique images
-    #[arg(short, long)]
+    #[arg(short, long, default_value = "output")]
     output: PathBuf,
 
     /// How frames are compared: `combined` (changed area or SSIM, robust to contrast and
@@ -58,7 +58,7 @@ struct Args {
     gif: bool,
 
     /// Show progress information
-    #[arg(short, long)]
+    #[arg(short, long, default_value_t = true)]
     progress: bool,
 }
 
